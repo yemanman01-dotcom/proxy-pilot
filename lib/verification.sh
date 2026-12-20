@@ -65,7 +65,8 @@ accept() {
         and (.subscription_url | test("[[:space:]]")|not)' <<<"$secret" >/dev/null 2>&1 || die '验收凭据格式或订阅域名/路径无效'
     proxy=$(jq -r '.proxy' <<<"$secret"); auth=$(jq -r '.panel_basic' <<<"$secret")
     subscription=$(jq -r '.subscription_url' <<<"$secret"); panel=$(cfg '.domains.panel')
-    curl_check "https://$panel$(cfg '.panel_path')" 200 "$panel" "user = $(jq -Rn --arg v "$auth" '$v')"
+    panel_http_check "https://$panel$(cfg '.panel_path')" "$panel" "user = $(jq -Rn --arg v "$auth" '$v')" ||
+        die "Caddy 认证后的面板不可用（$PANEL_HTTP_STATUS）"
     curl_check "$subscription"
     proxy_tls
     curl_check "$(cfg '.probe_url')" 200 '' "proxy = $(jq -Rn --arg v "$proxy" '$v')" 1

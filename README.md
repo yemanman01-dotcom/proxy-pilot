@@ -103,7 +103,7 @@ sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json accept --cr
 sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json doctor
 ```
 
-accept 验证无凭据 401、有 Caddy 凭据 HTTP 200、订阅 HTTP 200、8443/TCP的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
+accept 验证无凭据 401、有 Caddy 凭据时面板或同站登录页返回 HTTP 200、订阅返回 HTTP 200、8443/TCP 的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
 
 ## 7. 日常维护
 

@@ -212,9 +212,10 @@ test_install_stages() {
     grep -q '启动 S-UI 容器失败（退出码 1）' "$CASE/error" || fail 'missing fallback diagnosis'
     if grep -q 'test-only-private-value' "$CASE/error"; then fail 'raw Docker error exposed'; fi
     rm "$CASE/panel-start-error"
-    printf 200 >"$CASE/http-code"
-    harness 'install panel "" 0 0'
     rm "$CASE/http-code"
+    printf '%s' 'http://127.0.0.1:2095/app/login' >"$CASE/panel-redirect"
+    harness 'install panel "" 0 0'
+    rm "$CASE/panel-redirect"
     jq -n --arg hash "\$2b\$12\$$(printf '%053d' 0)" '{username:"operator",hash:$hash}' >"$CASE/auth"
     harness 'install publish "$CASE/auth" 1 1'
     [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'phases incomplete'
@@ -222,6 +223,19 @@ test_install_stages() {
     ! grep -q 'restart s-ui' "$CASE/calls" || fail 'initial issuance restarted S-UI'
     grep -q 'acme.sh .*--issue .*--webroot' "$CASE/calls" || fail 'HTTP-01 issuance not invoked'
     grep -Fq 'http://us.example.com {' "$CASE/deploy/caddy/conf/Caddyfile" || fail 'publish removed renewal route'
+}
+test_panel_redirect() {
+    local url=http://127.0.0.1:2095/app/
+    harness "panel_http_check '$url'"
+    printf '%s/login' https://example.test/app >"$CASE/panel-redirect"
+    expect_fail harness "panel_http_check '$url'"
+    if grep -Fq example.test "$CASE/curl-input"; then fail 'external redirect followed'; fi
+    printf '%slogin' "$url" >"$CASE/panel-redirect"
+    printf 307 >"$CASE/login-code"
+    expect_fail harness "panel_http_check '$url'"
+    printf 200 >"$CASE/login-code"
+    harness "panel_http_check '$url'"
+    grep -Fq '/app/login"' "$CASE/curl-input"
 }
 test_phase_guard() {
     managed_fixture
@@ -367,7 +381,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings retry token_guide wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings retry token_guide wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

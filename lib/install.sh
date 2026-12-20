@@ -181,16 +181,37 @@ prepare() {
     mark prepared
     compose config -q
 }
-curl_check() {
-    local url=$1 expected=${2:-200} domain=${3:-} secret=${4:-} proxy=${5:-0} code
-    local -a args=(curl --silent --show-error --max-time 30 --connect-timeout 10 --proto '=https,http'
-        --output /dev/null --write-out '%{http_code}' --noproxy '*')
-    [[ $proxy == 0 ]] || args=(curl --silent --show-error --max-time 30 --connect-timeout 10 --proto '=https,http'
-        --output /dev/null --write-out '%{http_code}' --noproxy '')
+http_probe() {
+    local url=$1 domain=$2 secret=$3 bypass=$4 max_time=${5:-30}
+    local -a args=(curl -q --silent --max-time "$max_time" --connect-timeout 10 --proto '=https,http'
+        --output /dev/null --write-out '%{http_code} %{redirect_url}' --noproxy "$bypass")
     [[ -z $domain ]] || args+=(--resolve "$domain:443:127.0.0.1")
     # Secrets go through stdin, never argv or exported variables.
-    code=$(printf '%s\nurl = %s\n' "$secret" "$(jq -Rn --arg v "$url" '$v')" | run "${args[@]}" --config -)
-    [[ $code == "$expected" ]] || die 'HTTP/TLS 探测状态不符'
+    printf '%s\nurl = %s\n' "$secret" "$(jq -Rn --arg v "$url" '$v')" |
+        timeout "$((max_time + 5))" "${args[@]}" --config - 2>/dev/null
+}
+curl_check() {
+    local url=$1 expected=${2:-200} domain=${3:-} secret=${4:-} proxy=${5:-0} reply bypass='*'
+    if [[ $proxy == 1 ]]; then bypass=''; fi
+    reply=$(http_probe "$url" "$domain" "$secret" "$bypass") || die 'HTTP/TLS 连接失败'
+    [[ ${reply%% *} == "$expected" ]] || die 'HTTP/TLS 探测状态不符'
+}
+panel_http_check() {
+    local url=$1 domain=${2:-} secret=${3:-} reply
+    PANEL_HTTP_STATUS='连接失败'
+    reply=$(http_probe "$url" "$domain" "$secret" '*' 10) || return 1
+    if [[ ${reply%% *} == 200 ]]; then return 0; fi
+    PANEL_HTTP_STATUS="HTTP ${reply%% *}"
+    case "${reply%% *}" in
+        301|302|303|307|308)
+            # curl reports the normalized target. Request only the expected login URL.
+            [[ ${reply#* } == "${url}login" ]] || return 1
+            PANEL_HTTP_STATUS='登录页连接失败'
+            reply=$(http_probe "${url}login" "$domain" "$secret" '*' 10) || return 1
+            PANEL_HTTP_STATUS="登录页 HTTP ${reply%% *}"
+            [[ ${reply%% *} == 200 ]];;
+        *) return 1;;
+    esac
 }
 web_check() {
     local setup=${1:-0} code=401 panel
@@ -231,15 +252,13 @@ install() {
             RUN_CONTEXT='验证现有代理证书' validate_pair "$ROOT/cert/current"
             RUN_CONTEXT='启动 S-UI 容器' compose up -d --no-deps s-ui >/dev/null
             RUN_CONTEXT='查询 S-UI 和 Caddy 容器状态' require_running
-            # Poll through separate Bash so failed probes cannot disable errexit.
-            local attempt ok=0
+            local attempt panel_url
+            panel_url="http://127.0.0.1:$(cfg '.ports.panel_loopback')$(cfg '.panel_path')"
             for attempt in {1..12}; do
-                if printf 'url = "http://127.0.0.1:%s%s"\n' "$(cfg '.ports.panel_loopback')" "$(cfg '.panel_path')" |
-                    timeout 40 curl --silent --show-error --max-time 30 --noproxy '*' --config - --output /dev/null --write-out '%{http_code}' 2>/dev/null |
-                    grep -qx 200; then ok=1; break; fi
-                [[ $attempt == 12 ]] || sleep 3
-            done
-            [[ $ok == 1 ]] || die '面板 HTTP 未就绪';;
+                if panel_http_check "$panel_url"; then break; fi
+                [[ $attempt != 12 ]] || die "面板 HTTP 未就绪（$PANEL_HTTP_STATUS）"
+                sleep 3
+            done;;
         publish)
             [[ $current == panel || $current == publish ]] || die '发布前必须完成面板阶段'
             [[ $initialized == 1 && $trusted == 1 && -n $auth ]] || die '需要面板初始化及 Trusted Proxies 确认和 --auth-file'

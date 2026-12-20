@@ -43,6 +43,9 @@ case "$tool" in
         printf '%s\n' "$data" >"$CASE/curl-input"
         if [[ -e $CASE/fail-curl ]]; then printf 'DO_NOT_LEAK_PASSWORD' >&2; exit 1; fi
         if [[ -e $CASE/http-code ]]; then cat "$CASE/http-code"
+        elif [[ -f $CASE/panel-redirect && $data == *'/app/"' && ( $data == *'127.0.0.1:'* || $data == *'user = '* ) ]]; then
+            printf '307 %s' "$(cat "$CASE/panel-redirect")"
+        elif [[ -f $CASE/login-code && $data == *'/app/login"' ]]; then cat "$CASE/login-code"
         elif [[ $data == *panel.example.com* && $data != *'user = '* ]]; then printf '401'
         else printf '200'; fi;;
     openssl)
