@@ -130,10 +130,11 @@ port_check() {
     if grep -Eq '^(80|443|2095|2096|8443)$' <<<"$ports"; then die '目标端口被占用；不自动接管'; fi
 }
 install_runtime() {
-    local file
+    local file name
     mkdir -p "$ROOT/runtime/lib"
     for file in "$PILOT_HOME"/lib/*.sh "$PILOT_HOME"/lib/*.jq; do
-        atomic "$ROOT/runtime/lib/$(basename "$file")" <"$file"
+        name=$(basename "$file")
+        atomic "$ROOT/runtime/lib/$name" <"$file"
     done
     atomic "$ROOT/runtime/proxypilot" 700 <"$PILOT_HOME/proxypilot"
 }
