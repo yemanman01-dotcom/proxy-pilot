@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Function replacements are invoked by the sourced bootstrap implementation.
-# shellcheck disable=SC2329,SC2016
+# shellcheck disable=SC2329,SC2317,SC2016
 set -Eeuo pipefail
 umask 077
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)

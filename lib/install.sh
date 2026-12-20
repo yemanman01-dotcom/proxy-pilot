@@ -133,9 +133,9 @@ install_runtime() {
     local file
     mkdir -p "$ROOT/runtime/lib"
     for file in "$PILOT_HOME"/lib/*.sh "$PILOT_HOME"/lib/*.jq; do
-        cat "$file" | atomic "$ROOT/runtime/lib/$(basename "$file")"
+        atomic "$ROOT/runtime/lib/$(basename "$file")" <"$file"
     done
-    cat "$PILOT_HOME/proxypilot" | atomic "$ROOT/runtime/proxypilot" 700
+    atomic "$ROOT/runtime/proxypilot" 700 <"$PILOT_HOME/proxypilot"
 }
 prepare() {
     preflight
@@ -220,10 +220,10 @@ install() {
             caddy_config "$auth" | atomic "$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile.candidate --adapter caddyfile >/dev/null
             if ! cmp -s "$ROOT/caddy/conf/Caddyfile" "$ROOT/caddy/conf/Caddyfile.candidate"; then
-                cat "$ROOT/caddy/conf/Caddyfile" | atomic "$ROOT/caddy/conf/Caddyfile.previous"
+                atomic "$ROOT/caddy/conf/Caddyfile.previous" <"$ROOT/caddy/conf/Caddyfile"
             fi
             invalidate
-            cat "$ROOT/caddy/conf/Caddyfile.candidate" | atomic "$ROOT/caddy/conf/Caddyfile"
+            atomic "$ROOT/caddy/conf/Caddyfile" <"$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
             web_check
             jq -n '{source:"operator-confirmation",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:true}' | atomic "$ROOT/state/panel-confirmation.json";;

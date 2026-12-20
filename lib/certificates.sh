@@ -29,8 +29,8 @@ cert_deploy() {
     generation="generations/$(run openssl rand -hex 16)"
     dest=$ROOT/cert/$generation
     mkdir -p "$dest"
-    cat "$ROOT/cert-stage/fullchain.pem" | atomic "$dest/fullchain.pem"
-    cat "$ROOT/cert-stage/key.pem" | atomic "$dest/key.pem"
+    atomic "$dest/fullchain.pem" <"$ROOT/cert-stage/fullchain.pem"
+    atomic "$dest/key.pem" <"$ROOT/cert-stage/key.pem"
     validate_pair "$dest"
     switch_link "$generation" "$ROOT/cert/current"
     if [[ -n $old ]]; then printf '%s\n' "$old" | atomic "$ROOT/cert/previous-generation"; fi
@@ -93,7 +93,7 @@ EOF
         target=/etc/systemd/system/$name.$suffix
         if [[ -e $target ]]; then cmp -s "$target" "$WORK/$suffix" || die '已有不同的续期 unit；不覆盖'; fi
     done
-    for suffix in service timer; do cat "$WORK/$suffix" | atomic "/etc/systemd/system/$name.$suffix" 644; done
+    for suffix in service timer; do atomic "/etc/systemd/system/$name.$suffix" 644 <"$WORK/$suffix"; done
     run systemctl daemon-reload >/dev/null
     run systemctl enable --now "$name.timer" >/dev/null
 }

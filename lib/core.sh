@@ -144,7 +144,9 @@ main() {
     case "$command" in
         install) case "$phase" in prepare|web|cert|panel|publish) ;; *) die '必须指定有效 --phase';; esac;;
         accept) [[ -n $credentials ]] || die '需要 --credentials-file';;
-        upgrade) [[ $component == sui || $component == caddy ]] && [[ -n $image ]] || die '需要有效 --component 和 --image';;
+        upgrade)
+            case "$component" in sui|caddy) ;; *) die '需要有效 --component';; esac
+            [[ -n $image ]] || die '需要 --image';;
         rollback) [[ -n $saved ]] || die '需要 --backup';;
     esac
     lock

@@ -71,7 +71,7 @@ accept() {
     curl_check "$(cfg '.probe_url')" 200 '' "proxy = $(jq -Rn --arg v "$proxy" '$v')" 1
     jq -n --argjson binding "$(binding)" '{at:(now|floor),binding:$binding,source:"executed-http-tls-proxy-probes",
         scope:"provided-independent-client; inbound mapping requires operator verification"}' | atomic "$ROOT/state/acceptance.json"
-    cat "$ROOT/state/acceptance.json" | atomic "$ROOT/cert/.live"
+    atomic "$ROOT/cert/.live" <"$ROOT/state/acceptance.json"
 }
 port_bindings() {
     local data

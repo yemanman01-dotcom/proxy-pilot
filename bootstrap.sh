@@ -197,7 +197,7 @@ bootstrap_main() {
     printf 'STEP 1/4 安装基础工具\n'
     bootstrap_packages
     printf 'STEP 2/4 准备 Docker 与 Compose\n'
-    bootstrap_docker
+    bootstrap_docker /etc
     printf 'STEP 3/4 下载固定版本 acme.sh\n'
     bootstrap_acme
     printf 'STEP 4/4 准备固定运行入口和本机配置\n'
