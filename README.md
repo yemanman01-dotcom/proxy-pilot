@@ -11,7 +11,7 @@
 | 系统 | Ubuntu 24.04，amd64 或 arm64，有 root/sudo 权限 |
 | 登录 | 已能 SSH 登录，保留供应商控制台/恢复通道 |
 | 网络 | 可访问 GitHub 及下载域名、Ubuntu/Docker 软件源和镜像仓库 |
-| 域名 | 自己管理的 Cloudflare zone，及 panel/sub/proxy 三个不同的子域名 |
+| 域名 | 自己管理的 DNS 域名，及 panel/sub/proxy 三个不同的子域名 |
 | DNS | 三个子域名的全部 A/AAAA 直指 VPS，Cloudflare 设为 DNS only |
 | 端口 | 保留实际 SSH 端口，放行 TCP 80、443、8443。面板只绑定回环，订阅端口不发布 |
 
@@ -20,7 +20,7 @@ SSH 密钥、恢复通道、供应商安全组、防火墙和面板初始化由�
 ## 2. 安装前准备清单
 
 - 确认 VPS 网卡直接持有公网 IPv4，三个不同的子域名各设一条 A 记录指向该地址。向导暂不支持只有 NAT 地址的主机。没有可用 IPv6 时不要添加 AAAA。
-- 准备证书联系邮箱，确认能登录管理该域名的 Cloudflare 账户。安装时会提供授权链接，无需提前创建令牌或查找 Zone ID。
+- 准备证书联系邮箱。新安装通过 TCP 80 自动验证代理域名，首次签发和续期均无需 Cloudflare Token。
 - 记录 SSH 端口并保留恢复通道。代理固定使用 8443/TCP，面板回环端口默认 2095，可选 1024–65535，不能与 SSH、8443 或 2096 冲突。
 - S-UI 和 Caddy 初次安装默认选用 `latest`，分别回车即可。需要特定版本时输入对应仓库的标签。向导用 Buildx 查询摘要，查询失败时从 Docker Hub 核对。确认后按摘要部署，重跑、重启和升级不会自动追踪 `latest`。
 - 准备两个独立账户的凭据，分别用于 S-UI 管理员和 Caddy 入口。另备一个可以建立 SSH 隧道的本地终端。
@@ -54,15 +54,11 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 向导会先准备 Docker 和 acme.sh，再询问 IP、域名、邮箱、端口和镜像版本。确认规划后检查 DNS、端口与 Docker 网络，拉取镜像，启动 Caddy 并检查两个 HTTPS 入口的临时 503，签发代理证书，再启动 S-UI。不会修改 SSH 或主机防火墙。
 
-### Cloudflare 授权，跟着终端做三步
+### 自动签发代理证书
 
-向导停在“在此粘贴 Cloudflare 令牌”时，保持 SSH 窗口打开。已有仅限目标域名、具备以下两项权限的令牌可直接用。
+新安装会用 acme.sh 通过 Caddy 的 80/TCP HTTP-01 路径自动完成签发和续期。代理证书由 acme.sh 独立管理。确保代理域名直指 VPS，且公网能访问 80/TCP。使用 Cloudflare 的域名设为 DNS only（灰云）。[Let’s Encrypt HTTP-01 说明](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
 
-1. 在自己的浏览器登录 Cloudflare，打开[预填权限的创建页面](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%5D&accountId=%2A&zoneId=all&name=ProxyPilot)。
-2. **默认可能选中所有域名，请改成只授权自己的根域名。** 在“区域资源 / Zone Resources”选择“包括 / Include → 特定区域 / Specific zone → 向导显示的根域名”。权限只保留“区域 → DNS → 编辑”和“区域 → 区域 → 读取”。若跳回首页，请登录后重新打开链接。若未预填，选择“创建自定义令牌”并手动设置这两项。
-3. 继续到摘要，确认只列出目标域名后创建令牌。复制令牌，在 SSH 窗口的隐藏提示处粘贴一次并回车。没有字符显示是正常的。请勿使用 Global API Key、复制整条测试命令或把令牌发给他人。
-
-[Cloudflare 预填链接](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/)只填写表单，创建仍由本人确认。acme.sh 在服务器受限目录中保存续期凭据，撤销或过期会影响续期。留空回车可暂停，再次运行安装命令继续。签发尚未完成时可能需要重新粘贴。
+已有部署保留原来的证书和续期方式。若旧版只保存了规划、尚未生成部署文件，可在重跑时选 `2` 重新规划，以使用 HTTP-01。
 
 ## 4. 管理员初始化与发布
 

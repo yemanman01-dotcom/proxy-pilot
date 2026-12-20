@@ -29,7 +29,7 @@ image_ref() {
 plan() {
     local value ip zone panel sub proxy email ssh loop sui caddy candidate
     ip=$(ask 'VPS 公网 IPv4（须在本机网卡上）：')
-    zone=$(ask 'Cloudflare 根域名：')
+    zone=$(ask 'DNS 根域名：')
     [[ -n $zone && $zone != example.com ]] || stop '请填写实际域名'
     panel=$(ask "面板域名 [panel.$zone]：" "panel.$zone")
     sub=$(ask "订阅域名 [sub.$zone]：" "sub.$zone")
@@ -46,7 +46,7 @@ plan() {
         --arg email "$email" --argjson ssh "$ssh" --argjson loop "$loop" '
         .host.public_ipv4=$ip | .host.ssh_port=$ssh |
         .domains={zone:$zone,panel:$panel,subscription:$sub,proxy:$proxy} |
-        .acme.email=$email | .ports.panel_loopback=$loop | .ports.proxy_tcp=8443 | del(.ports.proxy_range)' \
+        .acme.email=$email | .acme.challenge="http-01" | .ports.panel_loopback=$loop | .ports.proxy_tcp=8443 | del(.ports.proxy_range)' \
         "$base/deployment.json" >"$candidate"
     "$cli" --config "$candidate" validate
     sui=$(image_ref alireza7/s-ui)
@@ -70,6 +70,11 @@ field() { jq -er "$1" "$profile"; }
 certificate_setup() (
     # Keep credentials out of the parent shell, arguments and tracing.
     set +x
+    if [[ $(field '.acme.challenge // "dns-01"') == http-01 ]]; then
+        printf '正在通过 HTTP-01 自动签发代理证书…\n'
+        stage cert
+        return
+    fi
     if [[ -f $root/cert-stage/fullchain.pem ]]; then
         printf '已找到暂存证书，先验证并继续部署，无需再次粘贴令牌。\n'
         stage cert
@@ -79,7 +84,7 @@ certificate_setup() (
     zone=$(field '.domains.zone')
     cat <<EOF
 
-首次签发代理证书需要一次 Cloudflare 授权。已有令牌可直接粘贴。
+此部署之前已选用 DNS-01。首次签发需要 Cloudflare 授权。已有令牌可直接粘贴。
 1. 登录 Cloudflare 并打开链接
 https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%5D&accountId=%2A&zoneId=all&name=ProxyPilot
 2. 在「区域资源」选「包括 → 特定区域 → $zone」，确认权限为「DNS 编辑」和「区域读取」。

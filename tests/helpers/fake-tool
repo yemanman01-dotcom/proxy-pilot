@@ -33,6 +33,12 @@ case "$tool" in
             if [[ $2 == *.timer ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
         fi;;
     curl)
+        if [[ ${!#} == http://*/.well-known/acme-challenge/proxypilot-check-* ]]; then
+            [[ ! -e $CASE/unreachable-challenge ]] || exit 22
+            path=${!#}
+            cat "$CASE/deploy/caddy/acme-webroot/.well-known/acme-challenge/${path##*/}"
+            exit
+        fi
         data=$(cat)
         printf '%s\n' "$data" >"$CASE/curl-input"
         if [[ -e $CASE/fail-curl ]]; then printf 'DO_NOT_LEAK_PASSWORD' >&2; exit 1; fi

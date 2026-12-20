@@ -27,6 +27,7 @@ def valid_config:
     and ([.proxy_tcp,.panel_loopback,2096] | unique | length == 3))
   and .ports.proxy_tcp == 8443 and .ports.proxy_range == null
   and (.host.ssh_port != 8443)
+  and ((.acme.challenge // "dns-01") | . == "http-01" or . == "dns-01")
   and .acme.server == "letsencrypt" and .acme.keylength == "ec-384"
   and (.acme.email | type == "string" and test("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
   and (.acme.executable | type == "string" and test("^/[A-Za-z0-9_./-]+$"))

@@ -98,16 +98,21 @@ test_token_guide() {
     }
     stage() {
         [[ $1 == cert ]] || exit 4
-        if [[ -f $root/cert-stage/fullchain.pem ]]; then
+        if [[ $(field '.acme.challenge // "dns-01"') == http-01 || -f $root/cert-stage/fullchain.pem ]]; then
             [[ ! -v CF_Token ]] || exit 5
         else
             [[ $CF_Token == TEST_INPUT_ONLY ]] || exit 6
         fi
         echo issued >>"$CASE/stages"
     }
+    certificate_setup >"$CASE/http-guide" 2>&1
+    [[ ! -e $CASE/prompts ]] || fail 'HTTP-01 requested a credential'
+    grep -Fq 'HTTP-01' "$CASE/http-guide"
+    jq 'del(.acme.challenge)' "$profile" >"$CASE/legacy.json"
+    profile=$CASE/legacy.json
     touch "$CASE/empty"
     expect_fail certificate_setup
-    [[ ! -e $CASE/stages ]] || fail 'issued without input'
+    [[ $(wc -l <"$CASE/stages") -eq 1 ]] || fail 'issued without input'
     rm "$CASE/empty"
     certificate_setup >"$CASE/guide" 2>&1
     grep -Fq '特定区域 → example.com' "$CASE/guide"
@@ -116,7 +121,7 @@ test_token_guide() {
     mkdir "$root/cert-stage"
     touch "$root/cert-stage/fullchain.pem"
     certificate_setup
-    [[ $(wc -l <"$CASE/prompts") -eq 2 && $(wc -l <"$CASE/stages") -eq 2 ]] || fail 'unexpected credential prompt'
+    [[ $(wc -l <"$CASE/prompts") -eq 2 && $(wc -l <"$CASE/stages") -eq 3 ]] || fail 'unexpected credential prompt'
 }
 test_wizard() {
     # shellcheck source=install.sh
@@ -187,7 +192,15 @@ test_install_stages() {
     harness 'install web "" 0 0'
     # Systemd unit installation is replaced; ACME argv, staging and the actual
     # installed Bash callback are exercised without writing host units.
+    touch "$CASE/unreachable-challenge"
+    expect_fail harness 'install_timer() { :; }; install cert "" 0 0'
+    grep -q 'HTTP-01 本机验证失败' "$CASE/error"
+    if grep -q 'acme.sh .*--issue' "$CASE/calls"; then fail 'issued before validating Caddy route'; fi
+    [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == web ]] || fail 'failed route check advanced stage'
+    rm "$CASE/unreachable-challenge"
     harness 'install_timer() { :; }; install cert "" 0 0'
+    [[ -z $(find "$CASE/deploy/caddy/acme-webroot" -type f) ]] || fail 'challenge probe left behind'
+    grep -Fq './caddy/acme-webroot:/srv/acme:ro' "$CASE/deploy/compose.yaml"
     # Simulate port publication failure after successful cert issuance.
     printf '%s\n' 'bind test-only-private-value:8443: address already in use' >"$CASE/panel-start-error"
     expect_fail harness 'install panel "" 0 0'
@@ -207,7 +220,8 @@ test_install_stages() {
     [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'phases incomplete'
     [[ -e $CASE/deploy/caddy/conf/Caddyfile.previous ]] || fail 'previous Caddy config missing'
     ! grep -q 'restart s-ui' "$CASE/calls" || fail 'initial issuance restarted S-UI'
-    grep -q 'acme.sh .*--issue' "$CASE/calls" || fail 'ACME issuance not invoked'
+    grep -q 'acme.sh .*--issue .*--webroot' "$CASE/calls" || fail 'HTTP-01 issuance not invoked'
+    grep -Fq 'http://us.example.com {' "$CASE/deploy/caddy/conf/Caddyfile" || fail 'publish removed renewal route'
 }
 test_phase_guard() {
     managed_fixture

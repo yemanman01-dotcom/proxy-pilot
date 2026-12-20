@@ -8,10 +8,10 @@
 
 ## 安装与配置
 - 保留已有数据和 SSH 入口；已有部署先只读探测，不默默覆盖配置或重签证书。
-- 新装先准备 Docker 与网络，再单独启动 Caddy（临时 503），完成 panel/sub HTTPS 后以 acme.sh DNS-01 部署代理证书，随后启动 S-UI。
+- 新装先准备 Docker 与网络，再单独启动 Caddy（临时 503），完成 panel/sub HTTPS 后以 acme.sh HTTP-01 部署代理证书，随后启动 S-UI。
 - 管理和订阅 TLS 由 Caddy 管理，代理 TLS 由 acme.sh 管理；不得混用存储或私钥。
 - 默认 2095 回环、2096 容器内部、8443 TCP 公网；仅信任 Caddy 的确切内部地址。SSH 加固前确认独立密钥和恢复通道。
-- Cloudflare Token 最小范围 DNS Edit / Zone Read；Zone ID 可显式指定，否则未来支持自动发现并核验域名。不读取或记录 Token 内容。
+- 已有 DNS-01 部署沿用原签发方式。Cloudflare Token 最小范围 DNS Edit / Zone Read；Zone ID 可显式指定，否则未来支持自动发现并核验域名。不读取或记录 Token 内容。
 
 ## 运维与安全
 - doctor 默认只读，检查及建议分离；不默默改防火墙、网络、证书、容器或配置。脱敏所有诊断输出。

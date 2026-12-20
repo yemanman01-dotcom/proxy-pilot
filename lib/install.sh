@@ -8,7 +8,8 @@ render_compose() {
         caddy:{image:.images.caddy,restart:"unless-stopped",
         logging:{driver:"json-file",options:{"max-size":"10m","max-file":"3"}},
         ports:["0.0.0.0:80:80/tcp","0.0.0.0:443:443/tcp"],
-        volumes:["./caddy/conf:/etc/caddy:ro","./caddy/data:/data","./caddy/config:/config"],
+        volumes:(["./caddy/conf:/etc/caddy:ro","./caddy/data:/data","./caddy/config:/config"]
+            + (if .acme.challenge == "http-01" then ["./caddy/acme-webroot:/srv/acme:ro"] else [] end)),
         networks:{backend:{ipv4_address:.network.caddy_ip}}}},
         networks:{backend:{driver:"bridge",ipam:{config:[{subnet:.network.subnet,
         gateway:.network.gateway,ip_range:.network.dynamic_range}]}}}}' <<<"$CONFIG"
@@ -16,6 +17,20 @@ render_compose() {
 caddy_config() {
     local panel subscription
     panel=$(cfg '.domains.panel'); subscription=$(cfg '.domains.subscription')
+    if [[ $(cfg '.acme.challenge // "dns-01"') == http-01 ]]; then
+        cat <<EOF
+http://$(cfg '.domains.proxy') {
+    @challenge path_regexp ^/[.]well-known/acme-challenge/[A-Za-z0-9_-]+$
+    handle @challenge {
+        root * /srv/acme
+        file_server
+    }
+    handle {
+        respond 404
+    }
+}
+EOF
+    fi
     if [[ $# == 0 ]]; then
         printf '%s {\n    respond "Setup incomplete" 503\n}\n' "$panel" "$subscription"
         return
@@ -154,6 +169,11 @@ prepare() {
     local ref directory
     for ref in "$(cfg '.images.sui')" "$(cfg '.images.caddy')"; do RUN_TIMEOUT=900 run docker pull "$ref" >/dev/null; done
     for directory in db cert cert-stage caddy/conf caddy/data caddy/config state backups acme; do mkdir -p "$ROOT/$directory"; done
+    if [[ $(cfg '.acme.challenge // "dns-01"') == http-01 ]]; then
+        mkdir -p "$ROOT/caddy/acme-webroot/.well-known/acme-challenge"
+        chmod 755 "$ROOT/caddy/acme-webroot" "$ROOT/caddy/acme-webroot/.well-known" \
+            "$ROOT/caddy/acme-webroot/.well-known/acme-challenge"
+    fi
     printf '%s\n' "$CONFIG" | atomic "$ROOT/deployment.json"
     render_compose | atomic "$ROOT/compose.yaml"
     caddy_config | atomic "$ROOT/caddy/conf/Caddyfile"

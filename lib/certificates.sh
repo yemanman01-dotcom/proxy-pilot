@@ -45,20 +45,40 @@ cert_deploy() {
         fi
     fi
 }
+http_challenge_check() {
+    local domain=$1 webroot=$2 probe expected body=''
+    probe=$(mktemp "$webroot/.well-known/acme-challenge/proxypilot-check-XXXXXX") ||
+        die 'HTTP-01 验证目录缺失或不可写'
+    expected=${probe##*/}
+    printf '%s' "$expected" >"$probe"
+    chmod 644 "$probe"
+    body=$(curl -qfsS --noproxy '*' --connect-timeout 5 --max-time 10 \
+        --resolve "$domain:80:127.0.0.1" "http://$domain/.well-known/acme-challenge/$expected" 2>/dev/null) || body=''
+    unlink "$probe"
+    [[ $body == "$expected" ]] || die 'HTTP-01 本机验证失败：Caddy 未在 TCP 80 提供代理域名的验证文件'
+}
 cert_issue() {
-    local exe domain home stage hook
+    local exe domain home stage hook zone
+    local -a challenge_args
     exe=$(cfg '.acme.executable'); domain=$(cfg '.domains.proxy')
     home=$ROOT/acme; stage=$ROOT/cert-stage
     [[ -f $exe && -x $exe ]] || die '请先安装固定版本 acme.sh 并配置 executable'
     if [[ -e $stage/fullchain.pem ]]; then
         validate_pair "$stage"
     else
-        # Only the name of CF_Token is known here. Its value is never read.
-        local zone
-        zone=$(jq -r '.cloudflare.zone_id // empty' <<<"$CONFIG")
-        if [[ -n $zone ]]; then export CF_Zone_ID=$zone; fi
-        run "$exe" --home "$home" --register-account --server letsencrypt -m "$(cfg '.acme.email')" >/dev/null
-        RUN_TIMEOUT=900 run "$exe" --home "$home" --issue --server letsencrypt --dns dns_cf -d "$domain" --keylength ec-384 >/dev/null
+        if [[ $(cfg '.acme.challenge // "dns-01"') == http-01 ]]; then
+            challenge_args=(--webroot "$ROOT/caddy/acme-webroot")
+            http_challenge_check "$domain" "$ROOT/caddy/acme-webroot"
+        else
+            # Legacy DNS-01 deployments continue using acme.sh and its saved credentials.
+            zone=$(jq -r '.cloudflare.zone_id // empty' <<<"$CONFIG")
+            if [[ -n $zone ]]; then export CF_Zone_ID=$zone; fi
+            challenge_args=(--dns dns_cf)
+        fi
+        RUN_CONTEXT='注册 ACME 账户' run "$exe" --home "$home" --register-account \
+            --server letsencrypt -m "$(cfg '.acme.email')" >/dev/null
+        RUN_TIMEOUT=900 RUN_CONTEXT='签发代理证书，请核对代理域名和公网 TCP 80（HTTP-01）或 DNS 权限（旧版 DNS-01）' \
+            run "$exe" --home "$home" --issue --server letsencrypt "${challenge_args[@]}" -d "$domain" --keylength ec-384 >/dev/null
     fi
     # Paths have been restricted to shell-safe characters by configuration validation.
     hook="$ROOT/runtime/proxypilot --config $ROOT/deployment.json cert-deploy"

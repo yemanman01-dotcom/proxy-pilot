@@ -17,6 +17,7 @@
   },
   "acme": {
     "server": "letsencrypt",
+    "challenge": "http-01",
     "keylength": "ec-384",
     "email": "operator@example.com",
     "executable": "/root/.acme.sh/acme.sh"
