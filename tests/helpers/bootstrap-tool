@@ -6,7 +6,8 @@ case "$tool" in
     docker)
         if [[ ${1:-} == version ]]; then printf '%s\n' "${FAKE_ENGINE:-29.0.0}"
         else printf 'v2.40.0\n'; fi;;
-    apt-get) [[ ! -e $CASE/fail-apt ]];;
+    apt-get)
+        if [[ -e $CASE/fail-apt ]]; then printf 'E: simulated repository metadata failure\n' >&2; exit 100; fi;;
     apt-cache) printf '%s\n' '  Candidate: 5:29.0.0-1~ubuntu.24.04~noble';;
     dpkg-query)
         # Literal dpkg-query format string, not a shell variable.

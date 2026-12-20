@@ -2,7 +2,7 @@
 
 独立的 Ubuntu 24.04 / Docker Engine 28+ / Compose v2 代理运维工具，采用 **Bash 模块化脚本 + jq**，面向 S-UI、Caddy、acme.sh 与 Cloudflare。**VPS 可直接从公开 GitHub 安装包下载，无需安装 Git、配置 GitHub 凭据或安装 Python。**
 
-当前版本：**v0.1.0-dev.1，开发预发布版**。已实现首次引导、配置校验、分阶段安装、只读 doctor/status、一致性备份、指定 digest 升级、数据库配套回滚、证书续期发布和代理探测。自动测试及公开下载验证不代替真实 VPS 验收，当前尚未完成真实 Docker/VPS 端到端验收。
+当前版本：**v0.1.1-dev.1，开发预发布版**。已实现首次引导、配置校验、分阶段安装、只读 doctor/status、一致性备份、指定 digest 升级、数据库配套回滚、证书续期发布和代理探测。自动测试及公开下载验证不代替真实 VPS 验收，当前尚未完成真实 Docker/VPS 端到端验收。
 
 ## 1. 准备 VPS 与域名
 
@@ -28,7 +28,7 @@ sudo apt-get update && sudo apt-get install -y ca-certificates curl tar gzip
 ```bash
 bash <<'PILOT_DOWNLOAD'
 set -euo pipefail
-pilot_version=v0.1.0-dev.1
+pilot_version=v0.1.1-dev.1
 pilot_source_dir=$(mktemp -d "$HOME/proxy-pilot.XXXXXX")
 pilot_release_url="https://github.com/yemanman01-dotcom/proxy-pilot/releases/download/$pilot_version"
 

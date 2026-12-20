@@ -2,7 +2,7 @@
 # Read-only publication check. Does not run bootstrap or install host packages.
 set -Eeuo pipefail
 umask 077
-VERSION=${1:-v0.1.0-dev.1}
+VERSION=${1:-v0.1.1-dev.1}
 [[ $VERSION =~ ^v[0-9][A-Za-z0-9.-]*$ ]] || { printf 'FAIL 无效版本\n' >&2; exit 1; }
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT

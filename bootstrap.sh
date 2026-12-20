@@ -5,7 +5,25 @@ set -Eeuo pipefail
 umask 077
 
 bootstrap_fail() { printf 'FAIL %s\n' "$*" >&3; exit 1; }
-bootstrap_run() { "$@" >/dev/null 2>&1 || bootstrap_fail '前置安装失败；已停止并保留现场，修复网络或软件源后重跑'; }
+bootstrap_redact() {
+    sed -E \
+        -e 's/(Authorization:?[[:space:]]*Bearer[[:space:]]+)[^[:space:]]+/\1[REDACTED]/Ig' \
+        -e 's/(password|passwd|token|secret)([=:][[:space:]]*)[^[:space:]]+/\1\2[REDACTED]/Ig' \
+        -e 's/https?:\/\/[^/@[:space:]]+:[^/@[:space:]]+@/https:\/\/[REDACTED]@/g' \
+        -e 's/[[:cntrl:]]/ /g' \
+        | cut -c1-240
+}
+bootstrap_run() {
+    local rc=0 detail=''
+    "$@" >"$BOOT_WORK/command.stdout" 2>"$BOOT_WORK/command.stderr" || rc=$?
+    if [[ $rc != 0 ]]; then
+        detail=$(cat "$BOOT_WORK/command.stderr" "$BOOT_WORK/command.stdout" 2>/dev/null | tail -n 4 | bootstrap_redact)
+        printf 'FAIL 前置命令失败（退出码 %s）：' "$rc" >&3
+        if [[ -n $detail ]]; then printf '\n%s\n' "$detail" >&3; else printf '无可显示的错误摘要\n' >&3; fi
+        printf '现场保留于 %s\n' "$BOOT_WORK" >&3
+        exit "$rc"
+    fi
+}
 bootstrap_os() {
     [[ -f /etc/os-release ]] || bootstrap_fail '仅支持 Ubuntu 24.04'
     if ! grep -Eq '^ID="?ubuntu"?$' /etc/os-release || ! grep -Eq '^VERSION_ID="?24\.04"?$' /etc/os-release; then bootstrap_fail '仅支持 Ubuntu 24.04'; fi
@@ -55,18 +73,26 @@ Architectures: $arch
 Signed-By: $key
 EOF
     if [[ -e $source || -L $source ]]; then
-        if [[ -L $source ]] || ! cmp -s "$source" "$BOOT_WORK/docker.sources"; then bootstrap_fail '已有不同的 ProxyPilot Docker 软件源；不覆盖'; fi
+        [[ ! -L $source && -f $source ]] || bootstrap_fail 'ProxyPilot Docker 软件源不是普通文件；不覆盖'
+        if ! cmp -s "$source" "$BOOT_WORK/docker.sources"; then bootstrap_fail '已有不同的 ProxyPilot Docker 软件源；不覆盖'; fi
     fi
     # Do not introduce a duplicate source alongside another administrator's one.
     local other
     for other in "$etc/apt/sources.list" "$etc/apt/sources.list.d/"*.list "$etc/apt/sources.list.d/"*.sources; do
         [[ ! -f $other || $other == "$source" ]] && continue
+        if [[ $other == "$etc/apt/sources.list.d/docker.sources" ]] && cmp -s "$other" "$BOOT_WORK/docker.sources"; then continue; fi
         if grep -q 'download.docker.com/linux/ubuntu' "$other"; then bootstrap_fail '已有其他 Docker 软件源；不自动改动'; fi
     done
-    bootstrap_run curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --max-time 120 https://download.docker.com/linux/ubuntu/gpg -o "$BOOT_WORK/docker.asc"
+    if [[ -e $key ]]; then
+        [[ -f $key && ! -L $key ]] || bootstrap_fail 'Docker 软件源 keyring 不是普通文件；不覆盖'
+        cp "$key" "$BOOT_WORK/docker.asc"
+    else
+        bootstrap_run curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 120 https://download.docker.com/linux/ubuntu/gpg -o "$BOOT_WORK/docker.asc"
+    fi
     if [[ -e $key || -L $key ]]; then
-        if [[ -L $key ]] || ! cmp -s "$key" "$BOOT_WORK/docker.asc"; then bootstrap_fail '已有不同的 Docker 软件源密钥；不覆盖'; fi
+        [[ ! -L $key && -f $key ]] || bootstrap_fail 'Docker 软件源 keyring 不是普通文件；不覆盖'
+        if ! cmp -s "$key" "$BOOT_WORK/docker.asc"; then bootstrap_fail '已有不同的 Docker 软件源密钥；不覆盖'; fi
     fi
     bootstrap_run install -d -m 0755 "$etc/apt/keyrings"
     bootstrap_run install -m 0644 "$BOOT_WORK/docker.asc" "$key"
@@ -83,7 +109,11 @@ EOF
         pinned+=("$package=$candidate")
     done
     # Resolve once, then give apt exact versions, and retain them for diagnosis.
-    printf '%s\n' "${pinned[@]}" >"$PREFIX/docker-packages.pending"
+    if [[ -e $PREFIX/docker-packages.pending ]]; then
+        cmp -s "$PREFIX/docker-packages.pending" <(printf '%s\n' "${pinned[@]}") || bootstrap_fail '已有 Docker pending 版本记录不同；保留现场并先检查'
+    else
+        printf '%s\n' "${pinned[@]}" >"$PREFIX/docker-packages.pending"
+    fi
     bootstrap_run apt-get install -y --no-install-recommends "${pinned[@]}"
     bootstrap_run systemctl enable --now docker
     bootstrap_existing_docker

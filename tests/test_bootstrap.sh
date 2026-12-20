@@ -59,6 +59,14 @@ test_download_failure() {
     expect_fail bootstrap_acme
     [[ ! -e $PREFIX/tools ]] || fail 'failed download continued'
 }
+test_redacted_diagnostic() {
+    load_bootstrap
+    touch "$CASE/fail-apt"
+    if bash -c 'source "$REPO/bootstrap.sh"; exec 3>&2; BOOT_WORK="$CASE/work"; bootstrap_run apt-get update' 2>"$CASE/error"; then fail 'expected apt failure'; fi
+    grep -q 'simulated repository metadata failure' "$CASE/error" || fail 'safe apt diagnostic missing'
+    grep -q "$BOOT_WORK" "$CASE/error" || fail 'failure scene path missing'
+    if printf 'password=hunter2 https://user:secret@example.test/repo\n' | bootstrap_redact | grep -Eq 'hunter2|user:secret'; then fail 'diagnostic secret leaked'; fi
+}
 test_docker_fresh() {
     load_bootstrap
     bootstrap_has_docker() { return 1; }
@@ -66,6 +74,16 @@ test_docker_fresh() {
     grep -q 'docker-ce=5:29.0.0-1~ubuntu.24.04~noble' "$CASE/calls" || fail 'unversioned Docker installation'
     [[ -f $PREFIX/docker-packages.installed ]] || fail 'installation versions not recorded'
     grep -q 'systemctl enable --now docker' "$CASE/calls"
+}
+test_docker_retry_own_source() {
+    load_bootstrap
+    bootstrap_has_docker() { return 1; }
+    touch "$CASE/fail-apt"
+    if (bootstrap_docker "$CASE/etc") 2>"$CASE/first-error"; then fail 'expected first apt failure'; fi
+    [[ -f $CASE/etc/apt/sources.list.d/proxypilot-docker.sources && -f $CASE/etc/apt/keyrings/proxypilot-docker.asc ]] || fail 'expected retry scene missing'
+    rm "$CASE/fail-apt"
+    bootstrap_docker "$CASE/etc"
+    grep -q 'docker-ce=5:29.0.0-1~ubuntu.24.04~noble' "$CASE/calls" || fail 'retry did not install pinned Docker'
 }
 test_docker_existing() {
     load_bootstrap
@@ -121,7 +139,7 @@ if [[ ${1:-} == --case ]]; then CASE=$2; export CASE; fixture; "$3"; exit; fi
 SUITE=$(mktemp -d); SUITE=$(cd "$SUITE" && pwd -P)
 trap 'rm -rf -- "$SUITE"' EXIT
 failed=0; count=0
-for name in package acme bad_archive download_failure docker_fresh docker_existing conflict config_preserved cli_preserved main main_failure; do
+for name in package acme bad_archive download_failure redacted_diagnostic docker_fresh docker_retry_own_source docker_existing conflict config_preserved cli_preserved main main_failure; do
     mkdir "$SUITE/$name"
     if bash "$0" --case "$SUITE/$name" "test_$name" >"$SUITE/$name/output" 2>&1; then printf 'PASS %s\n' "$name"
     else printf 'FAIL %s\n' "$name"; cat "$SUITE/$name/output"; failed=$((failed+1)); fi

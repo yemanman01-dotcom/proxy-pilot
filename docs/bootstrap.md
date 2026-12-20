@@ -4,7 +4,7 @@
 
 ## 1. 在 VPS 直接下载公开安装包
 
-推荐执行 [README 第 2 节](../README.md) 的完整代码块：准备 curl → 下载固定开发版 `v0.1.0-dev.1` 的安装包及摘要 → 校验 → 解压 → 执行引导。该代码块在全新的临时目录操作，不覆盖已有下载目录，失败时停止。
+推荐执行 [README 第 2 节](../README.md) 的完整代码块：准备 curl → 下载固定开发版 `v0.1.1-dev.1` 的安装包及摘要 → 校验 → 解压 → 执行引导。该代码块在全新的临时目录操作，不覆盖已有下载目录，失败时停止。
 
 下载地址为该版本的 GitHub Release Assets，安装包名为 `proxypilot.tar.gz`，摘要文件名为 `proxypilot.tar.gz.sha256`。首次引导成功后，后续命令统一使用固定路径 `/opt/proxypilot/cli/proxypilot`，不依赖临时下载目录。
 
@@ -71,7 +71,7 @@ bash <<'PILOT_SOURCE'
 set -euo pipefail
 pilot_source_dir=$(mktemp -d "$HOME/proxy-pilot-source.XXXXXX")
 curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 \
-  https://github.com/yemanman01-dotcom/proxy-pilot/archive/refs/tags/v0.1.0-dev.1.tar.gz \
+  https://github.com/yemanman01-dotcom/proxy-pilot/archive/refs/tags/v0.1.1-dev.1.tar.gz \
   -o "$pilot_source_dir/source.tar.gz"
 tar -xzf "$pilot_source_dir/source.tar.gz" -C "$pilot_source_dir" --strip-components=1 --no-same-owner
 sudo bash "$pilot_source_dir/bootstrap.sh"
