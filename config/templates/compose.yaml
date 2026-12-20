@@ -1,0 +1,52 @@
+services:
+  s-ui:
+    image: ${SUI_IMAGE:?set verified SUI_IMAGE digest}
+    container_name: s-ui
+    hostname: s-ui
+    restart: unless-stopped
+    tty: true
+    entrypoint: ./entrypoint.sh
+    volumes:
+      - ./db:/app/db
+      - ./cert:/app/cert:ro
+    expose:
+      - "2095"
+      - "2096"
+    ports:
+      - "127.0.0.1:2095:2095/tcp"
+      - "0.0.0.0:8443:8443/tcp"
+    networks:
+      backend:
+        ipv4_address: 172.29.84.3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  caddy:
+    image: ${CADDY_IMAGE:?set verified CADDY_IMAGE digest}
+    container_name: s-ui-caddy
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:80:80/tcp"
+      - "0.0.0.0:443:443/tcp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+    networks:
+      backend:
+        ipv4_address: 172.29.84.2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  backend:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.84.0/24
+          gateway: 172.29.84.1
+          ip_range: 172.29.84.128/25

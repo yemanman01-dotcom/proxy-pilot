@@ -1,0 +1,9 @@
+{
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+panel.example.com {
+    respond "Setup incomplete" 503
+}
+sub.example.com {
+    respond "Setup incomplete" 503
+}
