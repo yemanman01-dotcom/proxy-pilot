@@ -2,8 +2,8 @@
 # Standalone public downloader. Keep this revision and archive digest paired.
 set -Eeuo pipefail
 umask 077
-revision=357f224bc02791ada61a4677b8b5aa73f2ae6ef5
-archive_sha256=5c3221c91f87b1598ddea504aecd24ba959db61f828edde09ad9c48840c4ec87
+revision=c39dbd1af6197b0b0d03ea3d8e567546531415cb
+archive_sha256=c7c076833d825bee959283915b0833528bbbf96a5f668ce36027462932dc8a18
 case "$*" in
     --check) ;;
     '') [[ -t 0 ]] || { echo '请在 SSH 交互终端运行，不要将 curl 输出直接管道给 bash。' >&2; exit 1; } ;;
