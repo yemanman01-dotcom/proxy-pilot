@@ -23,7 +23,6 @@ SSH 密钥、恢复通道、供应商安全组、防火墙和面板初始化由�
 - 准备证书联系邮箱。新安装通过 TCP 80 自动验证代理域名，首次签发和续期均无需 Cloudflare Token。
 - 记录 SSH 端口并保留恢复通道。代理固定使用 8443/TCP，面板回环端口默认 2095，可选 1024–65535，不能与 SSH、8443 或 2096 冲突。
 - S-UI 和 Caddy 初次安装默认选用 `latest`，分别回车即可。需要特定版本时输入对应仓库的标签。向导用 Buildx 查询摘要，查询失败时从 Docker Hub 核对。确认后按摘要部署，重跑、重启和升级不会自动追踪 `latest`。
-- 准备两个独立账户的凭据，分别用于 S-UI 管理员和 Caddy 入口。另备一个可以建立 SSH 隧道的本地终端。
 
 ### 代理防火墙与入站规划
 
@@ -62,13 +61,9 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 ## 4. 在浏览器完成 S-UI 初始化
 
-安装最后一步设置独立的 Caddy 账号。安装器确认公网 HTTPS 入口要求 Caddy 认证后，会打印 S-UI 登录链接。在自己电脑的浏览器打开链接：
+安装器在本机为全新 S-UI 设置随机管理员密码，并验证登录。HTTPS 登录页通过检查后，终端会显示链接和一次性展示的初始密码。请保存后在本地浏览器打开链接，直接使用 `admin` 和该密码登录。此前已手动改过密码但尚未发布时，按提示验证现有的 S-UI 账号。
 
-1. 用刚设置的 Caddy 账号通过浏览器认证。使用独立的强密码保护这个入口。
-2. 登录 S-UI。初始管理员凭据以所选版本为准。立即更改 `admin` 密码，再用新密码重新登录。
-3. 将 Trusted Proxies 设为向导打印的 Caddy 内部地址。代理入站及客户端统一使用 TCP 8443。代理入站的证书路径为 `/app/cert/current/fullchain.pem`，私钥路径为 `/app/cert/current/key.pem`。
-
-浏览器操作完成后执行第 6 节的实际代理验收。安装过程无需配置 SSH 隧道，也不会代填管理员密码或替你确认已经改密。
+将 Trusted Proxies 设为向导显示的 Caddy 内部地址。代理入站和客户端使用 TCP 8443。证书路径为 `/app/cert/current/fullchain.pem`，私钥为 `/app/cert/current/key.pem`。完成入站配置后执行第 6 节的实际代理验收。
 
 ## 5. 中断与恢复
 
@@ -80,7 +75,7 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 看到 `PASS 安装阶段：cert` 后若仍然退出，代理证书已签发。重跑会从面板阶段继续，无需准备第二份 Token。若面板仍未启动，请保留新的 `FAIL` 提示，安装器会标出失败环节。
 
-向导使用 `/opt/proxypilot-setup` 保存工具、安装规划和 Caddy 凭据哈希，与旧版 `/opt/proxypilot` 分开。运行部署位于 `/opt/s-ui`。仅对配置一致的向导部署按已完成阶段继续，未纳管目录或配置冲突时停止。保留现场，勿删除数据库或证书。手工操作见[分阶段安装](docs/manual-install.md)。
+向导使用 `/opt/proxypilot-setup` 保存工具和安装规划，与旧版 `/opt/proxypilot` 分开。运行部署位于 `/opt/s-ui`。仅对配置一致的向导部署按已完成阶段继续，未纳管目录或配置冲突时停止。保留现场，勿删除数据库或证书。手工操作见[分阶段安装](docs/manual-install.md)。
 
 ### 卸载并从头安装
 
@@ -94,7 +89,7 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 ## 6. 验收实际代理
 
-在目标机准备连接此入站的独立客户端（例如单独运行的 sing-box 客户端），将其 SOCKS/HTTP 监听 URL、Caddy Basic 凭据和真实订阅 URL 写入权限 600 的 JSON 文件，字段分别为 `proxy`、`panel_basic`（`username:password`）、`subscription_url`。这些内容禁止入库。
+在目标机准备连接此入站的独立客户端（例如单独运行的 sing-box 客户端），将其 SOCKS/HTTP 监听 URL 和真实订阅 URL 写入权限 600 的 JSON 文件，字段分别为 `proxy` 和 `subscription_url`。这些内容禁止入库。
 
 ```bash
 sudo install -d -m 700 /opt/proxypilot/private
@@ -107,7 +102,6 @@ sudo chmod 600 /opt/proxypilot/private/acceptance.json
 ```json
 {
   "proxy": "socks5h://127.0.0.1:1080",
-  "panel_basic": "operator:REPLACE_WITH_CADDY_PASSWORD",
   "subscription_url": "https://sub.example.com/sub/REPLACE_WITH_SUBSCRIPTION_PATH"
 }
 ```
@@ -117,7 +111,9 @@ sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json accept --cr
 sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json doctor
 ```
 
-accept 验证无凭据 401、有 Caddy 凭据时面板或同站登录页返回 HTTP 200、订阅返回 HTTP 200、8443/TCP 的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
+accept 验证面板或同站登录页返回 HTTP 200、订阅返回 HTTP 200、8443/TCP 的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
+
+既有双层认证部署继续使用原方式，验收时保留 `panel_basic` 字段。
 
 ## 7. 日常维护
 

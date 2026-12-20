@@ -61,8 +61,8 @@ lock() {
 }
 state() { if [[ -f $ROOT/state/install.json ]]; then json_file "$ROOT/state/install.json"; else printf '{}\n'; fi; }
 mark() {
-    state | jq --arg phase "$1" --arg project "$PROJECT" \
-        '. + {owner:"proxypilot",project:$project,phase:$phase,updated:(now|floor)}' | atomic "$ROOT/state/install.json"
+    state | jq --arg phase "$1" --arg project "$PROJECT" --arg auth "${2:-}" \
+        '. + {owner:"proxypilot",project:$project,phase:$phase,updated:(now|floor)} | if $auth == "" then . else .panel_auth=$auth end' | atomic "$ROOT/state/install.json"
 }
 managed() {
     state | jq -e --arg p "$PROJECT" '.owner == "proxypilot" and .project == $p' >/dev/null || die '未纳管部署；保留现场，先执行 doctor'

@@ -174,39 +174,6 @@ test_token_guide() {
     certificate_setup
     [[ $(wc -l <"$CASE/prompts") -eq 2 && $(wc -l <"$CASE/stages") -eq 3 ]] || fail 'unexpected credential prompt'
 }
-test_caddy_auth() {
-    # shellcheck source=install.sh
-    source "$REPO/install.sh"
-    local root=$CASE/deploy base=$CASE auth=$CASE/caddy-auth.json
-    systemd-ask-password() {
-        [[ $1 == --timeout=0 && $2 == --echo=no ]] || return 1
-        if [[ ! -e $CASE/empty ]]; then printf '%s\n' 'synthetic-test-input'; fi
-    }
-    timeout() {
-        [[ $1 == 30 && "${*: -2}" == '--algorithm bcrypt' ]] || return 2
-        local supplied
-        IFS= read -r supplied || return 3
-        [[ $supplied == synthetic-test-input ]] || return 4
-        if [[ -f $CASE/reject ]]; then return 124; fi
-        if [[ -f $CASE/invalid ]]; then echo 'unexpected-format'; return; fi
-        printf '$2a$12$%053d\n' 0
-    }
-    touch "$CASE/empty"
-    expect_fail save_caddy_auth operator "$auth"
-    grep -Fq '密码不能为空' "$CASE/error"
-    rm "$CASE/empty"
-    touch "$CASE/reject"
-    expect_fail save_caddy_auth operator "$auth"
-    grep -Fq '失败或超时' "$CASE/error"
-    rm "$CASE/reject"
-    touch "$CASE/invalid"
-    expect_fail save_caddy_auth operator "$auth"
-    [[ ! -e $auth && -z $(find "$base" -maxdepth 1 -name '.auth-*' -print -quit) ]] || fail 'partial auth left behind'
-    rm "$CASE/invalid"
-    save_caddy_auth operator "$auth" >"$CASE/output" 2>&1
-    jq -e '.username=="operator" and (.hash | startswith("$2a$"))' "$auth" >/dev/null
-    if grep -q 'synthetic-test-input' "$auth" "$CASE/output"; then fail 'plaintext escaped input scope'; fi
-}
 test_wizard() {
     # shellcheck source=install.sh
     source "$REPO/install.sh"
@@ -300,10 +267,15 @@ test_install_stages() {
     printf '%s' 'http://127.0.0.1:2095/app/login' >"$CASE/panel-redirect"
     harness 'install panel "" 0 0'
     rm "$CASE/panel-redirect"
-    jq -n --arg hash "\$2b\$12\$$(printf '%053d' 0)" '{username:"operator",hash:$hash}' >"$CASE/auth"
+    expect_fail harness 'install publish "" 0 0'
+    touch "$CASE/admin-no-login"
     expect_fail harness 'install publish "" 0 0 1'
-    harness 'install publish "$CASE/auth" 0 0 1'
-    jq -e '.source=="browser-setup-pending" and (.default_credentials_changed|not) and (.trusted_proxy_exact|not)' "$CASE/deploy/state/panel-confirmation.json" >/dev/null
+    if grep -q 'caddy reload' "$CASE/calls"; then fail 'panel published without administrator verification'; fi
+    rm "$CASE/admin-no-login"
+    harness 'install publish "" 0 0 1'
+    jq -e '.source=="verified-s-ui-login" and .default_credentials_changed and (.trusted_proxy_exact|not)' "$CASE/deploy/state/panel-confirmation.json" >/dev/null
+    jq -e '.panel_auth == "s-ui"' "$CASE/deploy/state/install.json" >/dev/null
+    if grep -q basic_auth "$CASE/deploy/caddy/conf/Caddyfile"; then fail 'direct panel requires Caddy credentials'; fi
     [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'phases incomplete'
     [[ -e $CASE/deploy/caddy/conf/Caddyfile.previous ]] || fail 'previous Caddy config missing'
     ! grep -q 'restart s-ui' "$CASE/calls" || fail 'initial issuance restarted S-UI'
@@ -434,6 +406,11 @@ test_accept() {
     [[ -f $CASE/deploy/cert/.live ]] || fail 'acceptance missing'
     ! grep -q 'placeholder-password' "$CASE/calls" || fail 'secret in argv'
     grep -q -- '--noproxy  ' "$CASE/calls" || fail 'proxy bypass not disabled'
+    harness 'mark publish s-ui'
+    touch "$CASE/expected-password"
+    jq 'del(.panel_basic)' "$CASE/credentials" >"$CASE/direct-credentials"
+    harness 'lock; accept "$CASE/direct-credentials"'
+    [[ -f $CASE/deploy/cert/.live ]] || fail 'acceptance with S-UI only missing'
     touch "$CASE/fail-curl"
     expect_fail harness 'lock; accept "$CASE/credentials"'
     [[ ! -e $CASE/deploy/cert/.live ]] || fail 'stale live after failed probe'
@@ -467,7 +444,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings uninstall retry token_guide caddy_auth wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings uninstall retry token_guide wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

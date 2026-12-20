@@ -99,46 +99,25 @@ EOF
         stop '证书阶段未完成。请按上方报错检查域名、授权范围和网络，再重跑安装命令。请勿发送令牌。'
     fi
 )
-save_caddy_auth() (
-    set +x
-    local user=$1 auth=$2 password caddy_hash pending=''
-    trap 'if [[ -n $pending ]]; then unlink "$pending"; fi' EXIT
-    password=$(systemd-ask-password --timeout=0 --echo=no '粘贴独立的 Caddy 密码后按回车（输入不显示）：') ||
-        stop '密码输入已中断，可重跑安装命令继续'
-    [[ -n $password ]] || stop '密码不能为空，可重跑安装命令继续'
-    if (( $(printf '%s' "$password" | wc -c) > 72 )); then
-        stop 'Caddy 密码最多 72 字节，可重跑后输入较短密码'
-    fi
-    printf '正在生成 Caddy 密码哈希…\n'
-    caddy_hash=$(printf '%s\n' "$password" |
-        timeout 30 docker compose --project-name proxypilot --project-directory "$root" \
-            -f "$root/compose.yaml" exec -T caddy caddy hash-password --algorithm bcrypt 2>/dev/null) ||
-        stop '生成 Caddy 密码哈希失败或超时，请检查 Caddy 容器后重跑安装命令'
-    unset password
-    pending=$(mktemp "$base/.auth-XXXXXX")
-    printf '%s' "$caddy_hash" |
-        jq -Rse --arg user "$user" 'select(test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")) | {username:$user,hash:.}' >"$pending" ||
-        stop 'Caddy 返回的哈希格式不符合配置要求，未保存凭据'
-    ln "$pending" "$auth"
-)
 print_panel_login() {
     printf '\n在本地浏览器打开 https://%s%s\n' "$(field '.domains.panel')" "$(field '.panel_path')"
-    printf '%s\n' '先用独立的 Caddy 账号通过浏览器认证，再登录 S-UI。' \
-        '首次登录使用所选 S-UI 版本的初始管理员凭据。立即修改 admin 密码，再用新密码重新登录。'
+    local initial=$root/.initial-admin-password
+    if [[ -f $initial && ! -L $initial ]]; then
+        printf 'S-UI 用户名 admin，初始密码 %s\n' "$(cat "$initial")" >/dev/tty
+        printf '%s\n' '请保存在密码管理器中，登录后可自行更改。'
+        unlink "$initial"
+    elif [[ $(jq -r '.panel_auth // "caddy"' "$root/state/install.json") == caddy ]]; then
+        printf '%s\n' '此部署沿用现有 Caddy 和 S-UI 登录凭据。'
+    else
+        printf '%s\n' '使用已验证的 S-UI 管理员凭据登录。'
+    fi
     printf '将 S-UI 的 Trusted Proxies 设为 %s。\n' "$(field '.network.caddy_ip')"
     printf '%s\n' '代理入站统一使用 TCP 8443。证书 /app/cert/current/fullchain.pem，私钥 /app/cert/current/key.pem。' \
         '完成浏览器初始化和客户端配置后，按 README 验收实际代理。'
 }
 publish_panel() {
-    local auth=$base/caddy-auth.json user
-    if [[ ! -e $auth ]]; then
-        printf '%s\n' '先设置独立的 Caddy 账号保护公网登录页。请使用与 S-UI 不同的密码。'
-        user=$(ask '独立的 Caddy 管理入口用户名：')
-        [[ $user =~ ^[A-Za-z0-9_-]{1,64}$ ]] || stop '用户名格式无效'
-        save_caddy_auth "$user" "$auth"
-    fi
-    printf '正在验证并发布 Caddy 管理入口…\n'
-    "$src/proxypilot" --config "$profile" install --phase publish --auth-file "$auth" --browser-setup
+    printf '正在初始化并验证 S-UI 管理员，然后发布 HTTPS 登录页…\n'
+    "$src/proxypilot" --config "$profile" install --phase publish --browser-setup
 }
 single_port_plan() {
     jq -e '.ports.proxy_tcp == 8443 and .ports.proxy_range == null' "$profile" >/dev/null

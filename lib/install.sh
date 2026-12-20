@@ -36,15 +36,15 @@ EOF
         return
     fi
     local auth=$1 user hash
-    private_file "$auth"
-    jq -e '.username | type == "string" and test("^[A-Za-z0-9_-]{1,64}$")' "$auth" >/dev/null 2>&1 || die 'Caddy 用户名无效'
-    jq -e '.hash | type == "string" and test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")' "$auth" >/dev/null 2>&1 || die 'Caddy 凭据需要 bcrypt hash'
-    user=$(jq -r '.username' "$auth"); hash=$(jq -r '.hash' "$auth")
+    printf '%s {\n' "$panel"
+    if [[ $auth != direct ]]; then
+        private_file "$auth"
+        jq -e '.username | type == "string" and test("^[A-Za-z0-9_-]{1,64}$")' "$auth" >/dev/null 2>&1 || die 'Caddy 用户名无效'
+        jq -e '.hash | type == "string" and test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")' "$auth" >/dev/null 2>&1 || die 'Caddy 凭据需要 bcrypt hash'
+        user=$(jq -r '.username' "$auth"); hash=$(jq -r '.hash' "$auth")
+        printf '    basic_auth {\n        %s %s\n    }\n' "$user" "$hash"
+    fi
     cat <<EOF
-$panel {
-    basic_auth {
-        $user $hash
-    }
     header {
         X-Content-Type-Options nosniff
         Referrer-Policy no-referrer
@@ -213,14 +213,63 @@ panel_http_check() {
         *) return 1;;
     esac
 }
+sui_admin_post() {
+    local base=$1 endpoint=$2 jar=$3 form=$4 address
+    address=${base#http://}
+    printf '%s' "$form" |
+        curl -qfsS --noproxy '*' --connect-timeout 5 --max-time 12 --proto '=http' \
+            --cookie "$jar" --cookie-jar "$jar" -H "Origin: http://${address%%/*}" \
+            -H 'Content-Type: application/x-www-form-urlencoded' \
+            --data-binary @- "${base}api/$endpoint" 2>/dev/null |
+        jq -e '.success == true' >/dev/null 2>&1
+}
+initialize_sui_admin() {
+    local base jar initial=$ROOT/.initial-admin-password password='' username=admin data
+    base="http://127.0.0.1:$(cfg '.ports.panel_loopback')$(cfg '.panel_path')"
+    new_work
+    jar=$(mktemp "$WORK/sui-session-XXXXXX")
+    if [[ -e $initial || -L $initial ]]; then
+        private_file "$initial"
+        password=$(cat "$initial")
+        [[ $password =~ ^[0-9a-f]{48}$ ]] || die '暂存的 S-UI 初始密码格式无效'
+        if sui_admin_post "$base" login "$jar" "user=admin&pass=$password"; then return 0; fi
+    fi
+    if ! sui_admin_post "$base" login "$jar" 'user=admin&pass=admin'; then
+        # A prior installer or the operator may already have initialized the account.
+        [[ -t 0 && ! -e $initial ]] || die 'S-UI 初始登录验证失败；请检查面板状态，保留现场'
+        printf 'S-UI 已有管理员凭据。输入当前用户名，再输入现有 S-UI 密码完成验证。\n' >&3
+        IFS= read -r username || die 'S-UI 管理员输入已中断'
+        password=$(systemd-ask-password --timeout=0 --echo=no '现有 S-UI 管理员密码，输入后按回车：') ||
+            die 'S-UI 密码输入已中断'
+        [[ -n $username && -n $password && $password != admin ]] || die '请输入已经修改过的管理员凭据'
+        data=$(printf '%s\n%s\n' "$username" "$password" | jq -Rrs 'split("\n") | "user="+(.[0]|@uri)+"&pass="+(.[1]|@uri)')
+        sui_admin_post "$base" login "$jar" "$data" || die 'S-UI 当前管理员登录验证失败'
+        return
+    fi
+    if [[ -z $password ]]; then
+        password=$(run openssl rand -hex 24)
+        printf '%s\n' "$password" | atomic "$initial"
+    fi
+    sui_admin_post "$base" changePass "$jar" "oldPass=admin&newUsername=admin&newPass=$password" ||
+        die 'S-UI 更改初始密码失败；公网面板仍未发布，请检查所选镜像的接口兼容性'
+    : >"$jar"
+    sui_admin_post "$base" login "$jar" "user=admin&pass=$password" ||
+        die 'S-UI 新密码验证失败；公网面板仍未发布'
+}
 web_check() {
-    local setup=${1:-0} code=401 panel
+    local setup=${1:-0} mode=${2:-} panel
     panel=$(cfg '.domains.panel')
-    [[ $setup == 0 ]] || code=503
-    curl_check "https://$panel$(cfg '.panel_path')" "$code" "$panel"
     if [[ $setup == 1 ]]; then
         local sub; sub=$(cfg '.domains.subscription')
+        curl_check "https://$panel$(cfg '.panel_path')" 503 "$panel"
         curl_check "https://$sub$(cfg '.subscription_path')" 503 "$sub"
+    else
+        if [[ -z $mode ]]; then mode=$(state | jq -r '.panel_auth // "caddy"'); fi
+        if [[ $mode == s-ui ]]; then
+            panel_http_check "https://$panel$(cfg '.panel_path')" "$panel" || die "S-UI HTTPS 登录页不可用（$PANEL_HTTP_STATUS）"
+        else
+            curl_check "https://$panel$(cfg '.panel_path')" 401 "$panel"
+        fi
     fi
 }
 wait_web() {
@@ -232,7 +281,7 @@ wait_web() {
     die '等待 Web TLS 超时；保留现场，可重试原阶段'
 }
 install() {
-    local phase=$1 auth=$2 initialized=$3 trusted=$4 browser_setup=${5:-0} current
+    local phase=$1 auth=$2 initialized=$3 trusted=$4 browser_setup=${5:-0} current auth_mode=""
     if [[ $phase == prepare ]]; then prepare; return; fi
     managed
     RUN_CONTEXT="安装阶段 $phase Docker 前置检查" preflight
@@ -261,9 +310,21 @@ install() {
             done;;
         publish)
             [[ $current == panel || $current == publish ]] || die '发布前必须完成面板阶段'
-            [[ -n $auth ]] || die '发布前必须通过 --auth-file 设置独立的 Caddy 凭据'
-            [[ $browser_setup == 1 || ( $initialized == 1 && $trusted == 1 ) ]] ||
-                die '需要 --browser-setup 或既有流程的人工初始化确认'
+            if [[ $browser_setup == 1 ]]; then
+                [[ $current == panel ]] || die '已发布面板保持现有认证方式'
+                initialize_sui_admin
+                auth=direct
+                auth_mode=s-ui
+                # An interrupted older installation can carry an older CLI.
+                if ! cmp -s "$PILOT_HOME/lib/install.sh" "$ROOT/runtime/lib/install.sh"; then
+                    cp -a "$ROOT/runtime" "$(mktemp -d "$ROOT/backups/runtime-XXXXXX")/"
+                    install_runtime
+                fi
+            else
+                [[ $initialized == 1 && $trusted == 1 && -n $auth && $auth != direct ]] ||
+                    die '既有流程需要管理员确认和 --auth-file'
+                auth_mode=caddy
+            fi
             caddy_config "$auth" | atomic "$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile.candidate --adapter caddyfile >/dev/null
             if ! cmp -s "$ROOT/caddy/conf/Caddyfile" "$ROOT/caddy/conf/Caddyfile.candidate"; then
@@ -272,12 +333,12 @@ install() {
             invalidate
             atomic "$ROOT/caddy/conf/Caddyfile" <"$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
-            web_check
+            web_check 0 "$auth_mode"
             if [[ $browser_setup == 1 ]]; then
-                jq -n '{source:"browser-setup-pending",at:(now|floor),default_credentials_changed:false,trusted_proxy_exact:false}'
+                jq -n '{source:"verified-s-ui-login",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:false}'
             else
                 jq -n '{source:"operator-confirmation",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:true}'
             fi | atomic "$ROOT/state/panel-confirmation.json";;
     esac
-    mark "$phase"
+    mark "$phase" "$auth_mode"
 }

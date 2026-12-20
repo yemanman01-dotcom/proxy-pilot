@@ -48,7 +48,7 @@ acceptance_check() {
     [[ $current == "$recorded" ]] || die '验收记录已过期'
 }
 accept() {
-    local credentials=$1 secret proxy auth subscription panel
+    local credentials=$1 secret proxy auth subscription panel mode
     managed
     [[ $(state | jq -r '.phase') == publish ]] || die '必须先完成正式反代发布'
     invalidate
@@ -57,16 +57,21 @@ accept() {
     web_check
     private_file "$credentials"
     secret=$(json_file "$credentials")
-    jq -e --arg host "$(cfg '.domains.subscription')" --arg path "$(cfg '.subscription_path')" '
+    mode=$(state | jq -r '.panel_auth // "caddy"')
+    jq -e --arg mode "$mode" --arg host "$(cfg '.domains.subscription')" --arg path "$(cfg '.subscription_path')" '
         (.proxy | type == "string" and test("^(socks5h|http|https)://[^/[:space:]]+(:[0-9]+)?(/[^[:space:]]*)?$") and (test("[\r\n]")|not))
-        and (.panel_basic | type == "string" and contains(":") and (test("[\r\n]")|not))
+        and ($mode == "s-ui" or (.panel_basic | type == "string" and contains(":") and (test("[\r\n]")|not)))
         and (.subscription_url | type == "string" and startswith("https://"+$host+"/") or startswith("https://"+$host+":443/"))
         and (.subscription_url | sub("^https://[^/]+";"") | startswith($path) and . != $path)
         and (.subscription_url | test("[[:space:]]")|not)' <<<"$secret" >/dev/null 2>&1 || die '验收凭据格式或订阅域名/路径无效'
-    proxy=$(jq -r '.proxy' <<<"$secret"); auth=$(jq -r '.panel_basic' <<<"$secret")
-    subscription=$(jq -r '.subscription_url' <<<"$secret"); panel=$(cfg '.domains.panel')
-    panel_http_check "https://$panel$(cfg '.panel_path')" "$panel" "user = $(jq -Rn --arg v "$auth" '$v')" ||
-        die "Caddy 认证后的面板不可用（$PANEL_HTTP_STATUS）"
+    proxy=$(jq -r '.proxy' <<<"$secret")
+    subscription=$(jq -r '.subscription_url' <<<"$secret")
+    if [[ $mode != s-ui ]]; then
+        panel=$(cfg '.domains.panel')
+        auth=$(jq -r '.panel_basic' <<<"$secret")
+        panel_http_check "https://$panel$(cfg '.panel_path')" "$panel" "user = $(jq -Rn --arg v "$auth" '$v')" ||
+            die "既有 Caddy 认证后的面板不可用（$PANEL_HTTP_STATUS）"
+    fi
     curl_check "$subscription"
     proxy_tls
     curl_check "$(cfg '.probe_url')" 200 '' "proxy = $(jq -Rn --arg v "$proxy" '$v')" 1
@@ -103,7 +108,7 @@ DNS|dns_check|核对所有 A/AAAA 直指目标机
 containers|require_running|检查所需容器；Running 不能代替代理验收
 image-digests|verify_images|核对容器引用和镜像 ID
 proxy-certificate|cert_check|核对证书链、域名、有效期和密钥
-web-TLS/auth|web_check|核对 TLS 和阶段对应的 HTTP 状态
+web-TLS|web_check|核对 TLS 和阶段对应的 HTTP 状态
 proxy-TLS|proxy_tls|核对入站实际证书
 renewal-timer|timer_check|检查续期 timer
 ports|port_bindings|面板仅回环，2096 不发布，代理仅发布 8443/TCP
