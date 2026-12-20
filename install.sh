@@ -12,15 +12,22 @@ ask() {
 }
 confirm() { [[ $(ask "$1 输入 yes 确认：") == yes ]] || stop '未确认，已停止'; }
 image_ref() {
-    local repo=$1 tag digest
-    tag=$(ask "$repo 明确版本标签（不接受 latest）：")
-    [[ $tag =~ ^v?[0-9][A-Za-z0-9_.-]{0,126}$ ]] || stop '需要数字版本标签，可带 v 前缀'
-    digest=$(docker buildx imagetools inspect "$repo:$tag" | awk '$1=="Digest:" && !seen++ {print $2}')
+    local repo=$1 tag digest hub
+    tag=$(ask "$repo 镜像标签 [latest]：" latest)
+    [[ $tag =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || stop '镜像标签格式无效'
+    if ! digest=$(docker buildx imagetools inspect "$repo:$tag" 2>/dev/null | awk '$1=="Digest:" && !seen++ {print $2}'); then
+        printf 'Buildx 查询失败，改用 Docker Hub 核对 %s:%s 的摘要。\n' "$repo" "$tag" >&2
+        hub=$repo
+        if [[ $repo == caddy ]]; then hub=library/caddy; fi
+        digest=$(curl -qfsS --proto '=https' --connect-timeout 10 --max-time 30 \
+            "https://hub.docker.com/v2/repositories/$hub/tags/$tag" |
+            jq -er --arg tag "$tag" 'select(.name == $tag) | .digest') || stop "无法查询 $repo:$tag，请检查标签和网络"
+    fi
     [[ $digest =~ ^sha256:[a-f0-9]{64}$ && ! $digest =~ ^sha256:0+$ ]] || stop '无法解析镜像摘要'
     printf '%s@%s' "$repo" "$digest"
 }
 plan() {
-    local mode value ip zone panel sub proxy email ssh loop port sui caddy candidate
+    local value ip zone panel sub proxy email ssh loop sui caddy candidate
     ip=$(ask 'VPS 公网 IPv4（须在本机网卡上）：')
     zone=$(ask 'Cloudflare 根域名：')
     [[ -n $zone && $zone != example.com ]] || stop '请填写实际域名'
@@ -30,19 +37,16 @@ plan() {
     email=$(ask '证书联系邮箱：')
     ssh=$(ask '当前 SSH 端口 [22]（仅用于隧道提示）：' 22)
     loop=$(ask '面板本机回环端口 [2095]：' 2095)
-    port=$(ask '公网代理 TCP 端口 [8443]：' 8443)
-    mode=tcp+udp
-    for value in "$ssh" "$loop" "$port"; do
+    for value in "$ssh" "$loop"; do
         [[ $value =~ ^[1-9][0-9]{0,4}$ && $value -le 65535 ]] || stop '端口格式无效'
-        (( value < 30000 || value > 31000 )) || stop 'SSH、回环及主代理端口不能占用额外代理端口段'
     done
-    [[ $ssh != "$loop" && $ssh != "$port" && $ssh != 80 && $ssh != 443 && $ssh != 2096 ]] || stop 'SSH 端口冲突'
+    [[ $ssh != "$loop" && $ssh != 8443 && $ssh != 80 && $ssh != 443 && $ssh != 2096 ]] || stop 'SSH 端口冲突'
     candidate=$(mktemp "$base/.plan-XXXXXX")
     jq --arg ip "$ip" --arg zone "$zone" --arg panel "$panel" --arg sub "$sub" --arg proxy "$proxy" \
-        --arg email "$email" --argjson ssh "$ssh" --argjson loop "$loop" --argjson port "$port" --arg mode "$mode" '
+        --arg email "$email" --argjson ssh "$ssh" --argjson loop "$loop" '
         .host.public_ipv4=$ip | .host.ssh_port=$ssh |
         .domains={zone:$zone,panel:$panel,subscription:$sub,proxy:$proxy} |
-        .acme.email=$email | .ports.panel_loopback=$loop | .ports.proxy_tcp=$port | .ports.proxy_range=$mode' \
+        .acme.email=$email | .ports.panel_loopback=$loop | .ports.proxy_tcp=8443 | del(.ports.proxy_range)' \
         "$base/deployment.json" >"$candidate"
     "$cli" --config "$candidate" validate
     sui=$(image_ref alireza7/s-ui)
@@ -50,7 +54,7 @@ plan() {
     jq --arg sui "$sui" --arg caddy "$caddy" '.images={sui:$sui,caddy:$caddy}' "$candidate" >"$candidate.ready"
     "$cli" --config "$candidate.ready" validate
     jq '{host,domains,ports,images}' "$candidate.ready"
-    printf '请核对云安全组与主机防火墙：保留 SSH %s，放行 TCP 80、443、%s 和 30000–31000 (%s)。不要开放面板和订阅内部端口。\n' "$ssh" "$port" "$mode"
+    printf '请核对云安全组与主机防火墙：保留 SSH %s，放行 TCP 80、443、8443。不要开放面板和订阅内部端口。\n' "$ssh"
     confirm '确认以上规划并开始部署？'
     ln "$candidate.ready" "$profile"
     unlink "$candidate.ready"
@@ -67,8 +71,7 @@ ssh -N -p $(field '.host.ssh_port') -L $loop:127.0.0.1:$loop USER@$(field '.host
 浏览器打开 http://127.0.0.1:$loop/app/
 登录 S-UI 管理员账户（首次尝试 admin，以所选版本初始化说明为准）。
 更换默认用户名和密码，重新登录。Trusted Proxies 只填 $(field '.network.caddy_ip')。
-设置容器内 TCP 8443 的 TLS 入站，客户端使用公网端口 $(field '.ports.proxy_tcp')。
-$(if [[ $(field '.ports.proxy_range // "off"') != off ]]; then printf '额外代理入站使用 30000–31000 (%s)，容器与客户端端口相同，逐个验证实际流量。' "$(field '.ports.proxy_range')"; fi)
+设置容器内 TCP 8443 的 TLS 入站，客户端统一使用公网 TCP 8443。
 证书 /app/cert/current/fullchain.pem，私钥 /app/cert/current/key.pem。
 EOF
     confirm '已更换 S-UI 管理员凭据、验证登录并设置可信代理？'
@@ -93,6 +96,10 @@ wizard() {
     flock -n 8 || stop '已有安装任务'
     if [[ -e $base || -L $base ]]; then
         [[ -d $base && ! -L $base && $(stat -c '%u:%a' "$base") == 0:700 ]] || stop '安装工具目录归属或权限不符'
+    fi
+    if [[ -f $profile ]]; then
+        jq -e '.ports.proxy_tcp == 8443 and .ports.proxy_range == null' "$profile" >/dev/null ||
+            stop '已有规划不符合 8443/TCP 单端口要求，请先检查旧部署；未修改'
     fi
     if [[ -e $root || -L $root ]]; then
         [[ -d $root && ! -L $root && -f $profile && ! -L $base ]] || stop '已有部署目录，未确认归属，保持只读'

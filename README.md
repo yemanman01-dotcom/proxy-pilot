@@ -13,7 +13,7 @@
 | 网络 | 可访问 GitHub 及下载域名、Ubuntu/Docker 软件源和镜像仓库 |
 | 域名 | 自己管理的 Cloudflare zone，及 panel/sub/proxy 三个不同的子域名 |
 | DNS | 三个子域名的全部 A/AAAA 直指 VPS，Cloudflare 设为 DNS only |
-| 端口 | 保留实际 SSH 端口；准备 TCP 80、443 和主代理端口（默认 8443），另放行 30000–31000/TCP 和 UDP；2095 不对公网开放，2096 不发布 |
+| 端口 | 保留实际 SSH 端口，放行 TCP 80、443、8443。面板只绑定回环，订阅端口不发布 |
 
 SSH 密钥、恢复通道、供应商安全组、防火墙和面板初始化由操作者完成，脚本不修改 SSH 或主机防火墙。已有未纳管部署、端口或网络冲突会停止，不直接覆盖旧服务。
 
@@ -21,8 +21,8 @@ SSH 密钥、恢复通道、供应商安全组、防火墙和面板初始化由�
 
 - 确认 VPS 网卡直接持有公网 IPv4，三个不同的子域名各设一条 A 记录指向该地址。向导暂不支持只有 NAT 地址的主机。没有可用 IPv6 时不要添加 AAAA。
 - 准备证书联系邮箱、Cloudflare API Token（仅目标 Zone 的 DNS Edit 和 Zone Read）。在签发步骤按隐藏提示输入，勿放入命令行或发送给他人。acme.sh 会保存续期所需的凭据。
-- 记录 SSH 端口并保留恢复通道。放行 TCP 80、443、主代理端口（默认 8443），以及 30000–31000 的 TCP 和 UDP。面板回环端口默认 2095，禁止公网开放。面板回环与代理端口可选 1024–65535，不能冲突或使用 2096、30000–31000。SSH 端口只用于生成隧道命令。
-- 选择 [S-UI](https://github.com/alireza0/s-ui/releases) 和 [Caddy](https://github.com/caddyserver/caddy/releases) 的明确镜像版本标签。向导用 Buildx 解析并固定摘要，不接受 latest。已有 Docker 需要 Buildx 和 Compose。
+- 记录 SSH 端口并保留恢复通道。代理固定使用 8443/TCP，面板回环端口默认 2095，可选 1024–65535，不能与 SSH、8443 或 2096 冲突。
+- S-UI 和 Caddy 初次安装默认选用 `latest`，分别回车即可。需要特定版本时输入对应仓库的标签。向导用 Buildx 查询摘要，查询失败时从 Docker Hub 核对。确认后按摘要部署，重跑、重启和升级不会自动追踪 `latest`。
 - 准备两个独立账户的凭据，分别用于 S-UI 管理员和 Caddy 入口。另备一个可以建立 SSH 隧道的本地终端。
 
 ### 代理防火墙与入站规划
@@ -33,13 +33,12 @@ SSH 密钥、恢复通道、供应商安全组、防火墙和面板初始化由�
 |---|---|---|
 | SSH | 实际 SSH 端口/TCP | 保留管理来源及恢复入口 |
 | Caddy | 80、443/TCP | 公网 |
-| 主代理 TLS | 8443/TCP（默认） | 公网，映射至容器 8443/TCP |
-| 其他代理入站 | 30000–31000/TCP 和 30000–31000/UDP | 公网 IPv4，含两端，容器内外同号 |
+| 代理 TLS | 8443/TCP | 公网 IPv4，容器和客户端均为 8443 |
 | S-UI 管理与订阅 | 2095/TCP、2096/TCP | 默认管理仅回环，订阅仅容器网络 |
 
-在 S-UI 中为每个额外入站选择范围内的端口及协议，客户端使用相同端口及协议。逐个用外部客户端验证实际流量。主代理的 TLS 验收不覆盖这些入站。不要在此范围内运行其他服务。
+只发布一个代理入口。请在 S-UI 设置 TCP 8443 的 TLS 入站，客户端使用相同端口。没有额外 UDP 入口。旧版多端口部署需先迁移客户端并检查旧映射和安全组，向导遇到不兼容的旧规划会停止。
 
-Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Docker 防火墙说明](https://docs.docker.com/engine/network/packet-filtering-firewalls/)。请同时核对云安全组和 Docker 转发策略。整段映射增加 2,002 条端口绑定，部署前评估主机进程数、内存和启动时间。没有 `ports.proxy_range` 的旧配置沿用原有映射，重跑不会自动扩展。
+Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Docker 防火墙说明](https://docs.docker.com/engine/network/packet-filtering-firewalls/)。请同时核对云安全组和 Docker 转发策略。
 
 ## 3. 一条命令开始安装
 
@@ -49,7 +48,7 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 (f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/yemanman01-dotcom/proxy-pilot/main/setup.sh -o "$f" && bash "$f")
 ```
 
-入口 `setup.sh` 会从 GitHub 下载固定提交 `05facd1` 的完整源码，核对 SHA-256 后自动解包并调用 `install.sh`。请保留终端输入，勿使用 `curl | bash`。仅验证下载时，在上面命令的 `bash "$f"` 后追加 `--check`。如遇网络错误，检查能否访问 `raw.githubusercontent.com` 和 `codeload.github.com`。校验失败时请停止，不要跳过校验。
+入口 `setup.sh` 会从 GitHub 下载安装器指定的固定提交 的完整源码，核对 SHA-256 后自动解包并调用 `install.sh`。请保留终端输入，勿使用 `curl | bash`。仅验证下载时，在上面命令的 `bash "$f"` 后追加 `--check`。如遇网络错误，检查能否访问 `raw.githubusercontent.com` 和 `codeload.github.com`。校验失败时请停止，不要跳过校验。
 
 已有完整仓库的开发者可以在项目根目录直接运行 `sudo bash ./install.sh`。仓库中的 `install.sh` 依赖同目录模块，不能单独下载运行。旧版 Release 没有交互向导。
 
@@ -57,7 +56,7 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 ## 4. 管理员初始化与发布
 
-按向导打印的 SSH 命令在自己的电脑上建立隧道，替换 USER。通过回环地址访问面板。首次用户名可尝试 `admin`，初始凭据以所选 S-UI 版本为准。立即更改默认用户名和密码，重新登录，将 Trusted Proxies 仅设为向导显示的 Caddy 内部地址。主代理入站在容器内监听 TCP 8443，客户端连接规划的公网端口。扩展代理入站使用 30000–31000，容器和客户端使用相同端口及协议。使用 `/app/cert/current/fullchain.pem` 和 `/app/cert/current/key.pem`。
+按向导打印的 SSH 命令在自己的电脑上建立隧道，替换 USER。通过回环地址访问面板。首次用户名可尝试 `admin`，初始凭据以所选 S-UI 版本为准。立即更改默认用户名和密码，重新登录，将 Trusted Proxies 仅设为向导显示的 Caddy 内部地址。代理入站与客户端统一使用 TCP 8443。使用 `/app/cert/current/fullchain.pem` 和 `/app/cert/current/key.pem`。
 
 返回向导确认后再设置独立的 Caddy 账户。发布后先通过 Caddy 认证，再登录 S-UI。向导不自动创建 S-UI 用户或订阅，不展示管理员密码。继续执行第 6 节验收。
 
@@ -90,7 +89,7 @@ sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json accept --cr
 sudo /opt/s-ui/runtime/proxypilot --config /opt/s-ui/deployment.json doctor
 ```
 
-accept 验证无凭据 401、有 Caddy 凭据 HTTP 200、订阅 HTTP 200、所选公网代理端口的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
+accept 验证无凭据 401、有 Caddy 凭据 HTTP 200、订阅 HTTP 200、8443/TCP的实际证书及经指定客户端的 HTTPS 200 后才写 `.live`。代理探测禁用 NO_PROXY 绕过，并默认验证目标 TLS。操作者仍需核对独立客户端确实连接本部署入站、出口地址和 S-UI 登录；脚本不解析订阅语义，不把任意 HTTP 200 视为完整人工验收。
 
 ## 7. 日常维护
 

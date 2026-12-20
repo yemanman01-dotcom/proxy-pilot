@@ -3,9 +3,7 @@ render_compose() {
     jq '{services:{"s-ui":{image:.images.sui,hostname:"s-ui",tty:true,entrypoint:"./entrypoint.sh",
         restart:"unless-stopped",logging:{driver:"json-file",options:{"max-size":"10m","max-file":"3"}},
         volumes:["./db:/app/db","./cert:/app/cert:ro"],expose:["2095","2096"],
-        ports:(["127.0.0.1:\(.ports.panel_loopback):2095/tcp","0.0.0.0:\(.ports.proxy_tcp):8443/tcp"]
-            + (if .ports.proxy_range then ["0.0.0.0:30000-31000:30000-31000/tcp"] else [] end)
-            + (if .ports.proxy_range == "tcp+udp" then ["0.0.0.0:30000-31000:30000-31000/udp"] else [] end)),
+        ports:["127.0.0.1:\(.ports.panel_loopback):2095/tcp","0.0.0.0:8443:8443/tcp"],
         networks:{backend:{ipv4_address:.network.sui_ip}}},
         caddy:{image:.images.caddy,restart:"unless-stopped",
         logging:{driver:"json-file",options:{"max-size":"10m","max-file":"3"}},
@@ -130,16 +128,8 @@ dns_check() {
     done
 }
 port_check() {
-    local ports mode udp
-    mode=$(cfg '.ports.proxy_range // "off"')
+    local ports
     ports=$(run ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}')
-    if [[ $mode != off ]]; then
-        if grep -Eq '^(30[0-9]{3}|31000)$' <<<"$ports"; then die '代理端口段 30000–31000/TCP 已有占用'; fi
-        if [[ $mode == tcp+udp ]]; then
-            udp=$(run ss -H -uan | awk '{n=split($4,a,":"); print a[n]}')
-            if grep -Eq '^(30[0-9]{3}|31000)$' <<<"$udp"; then die '代理端口段 30000–31000/UDP 已有占用'; fi
-        fi
-    fi
     if grep -Eq "^(80|443|$(cfg '.ports.panel_loopback')|2096|$(cfg '.ports.proxy_tcp'))$" <<<"$ports"; then die '目标端口被占用；不自动接管'; fi
 }
 install_runtime() {

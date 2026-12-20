@@ -76,14 +76,11 @@ accept() {
 port_bindings() {
     local data
     data=$(run docker inspect "$(compose ps -q s-ui)" "$(compose ps -q caddy)")
-    jq -e --arg panel "$(cfg '.ports.panel_loopback')" --arg proxy "$(cfg '.ports.proxy_tcp')" --arg mode "$(cfg '.ports.proxy_range // "off"')" '
-        def bindings($proto):
-          [range(30000;31001) | tostring | {key:(. + "/" + $proto),value:[{HostIp:"0.0.0.0",HostPort:.}]}] | from_entries;
+    jq -e --arg panel "$(cfg '.ports.panel_loopback')" --arg proxy "$(cfg '.ports.proxy_tcp')" '
         (map(.Config.Labels["com.docker.compose.service"]) | sort) == ["caddy","s-ui"] and all(.[];
         if .Config.Labels["com.docker.compose.service"] == "s-ui" then
           .HostConfig.PortBindings == ({"2095/tcp":[{HostIp:"127.0.0.1",HostPort:$panel}],"8443/tcp":[{HostIp:"0.0.0.0",HostPort:$proxy}]}
-            + (if $mode != "off" then bindings("tcp") else {} end)
-            + (if $mode == "tcp+udp" then bindings("udp") else {} end))
+        )
         else .HostConfig.PortBindings == {"80/tcp":[{HostIp:"0.0.0.0",HostPort:"80"}],"443/tcp":[{HostIp:"0.0.0.0",HostPort:"443"}]} end)' <<<"$data" >/dev/null || die '端口暴露与基线不符'
 }
 doctor() {
@@ -108,7 +105,7 @@ proxy-certificate|cert_check|核对证书链、域名、有效期和密钥
 web-TLS/auth|web_check|核对 TLS 和阶段对应的 HTTP 状态
 proxy-TLS|proxy_tls|核对入站实际证书
 renewal-timer|timer_check|检查续期 timer
-ports|port_bindings|面板仅回环，2096 不发布，核对主代理 TCP 端口和规划的代理端口段
+ports|port_bindings|面板仅回环，2096 不发布，代理仅发布 8443/TCP
 EOF
     if [[ -e $ROOT/cert/.live ]]; then
         if check_action acceptance_check; then status=PASS; else status=FAIL; failures=1; fi
