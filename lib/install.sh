@@ -119,7 +119,9 @@ dns_check() {
         v4=$(run dig +time=5 +tries=1 +noall +answer "$domain" A | awk '$4 == "A" {print $5}')
         v6=$(run dig +time=5 +tries=1 +noall +answer "$domain" AAAA | awk '$4 == "AAAA" {print $5}')
         if [[ $(cfg '.host.public_ipv4 // "unset"') != unset ]]; then
-            [[ $v4 == "$(cfg '.host.public_ipv4')" ]] || die 'A 记录与规划的公网 IPv4 不一致'
+            [[ -n $v4 ]] || die "domains.$key 未查到 A 记录，请检查 DNS 解析和生效时间"
+            [[ $v4 != *$'\n'* ]] || die "domains.$key 有多条 A 记录，请只保留规划的公网 IPv4"
+            [[ $v4 == "$(cfg '.host.public_ipv4')" ]] || die "domains.$key 的 A 记录与规划的公网 IPv4 不一致，请核对输入并设置 DNS only"
         fi
         answers=$(printf '%s\n%s\n' "$v4" "$v6" | sed '/^$/d' | sort -u)
         [[ -n $answers ]] || die 'DNS 解析失败'

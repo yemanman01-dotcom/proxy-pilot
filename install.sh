@@ -88,6 +88,40 @@ EOF
     fi
     stage publish --auth-file "$auth" --panel-initialized --trusted-proxy-confirmed
 }
+single_port_plan() {
+    jq -e '.ports.proxy_tcp == 8443 and .ports.proxy_range == null' "$profile" >/dev/null
+}
+retry_plan() (
+    local choice archive
+    if [[ -d $root ]]; then
+        [[ -f $base/.proxypilot-bootstrap && ! -L $root ]] || stop '已有部署目录，未确认归属，保持只读'
+        if [[ -e $root/.proxypilot.lock || -L $root/.proxypilot.lock ]]; then
+            [[ -f $root/.proxypilot.lock && ! -L $root/.proxypilot.lock ]] || stop '部署锁路径异常'
+            exec 7<"$root/.proxypilot.lock"
+            flock -n 7 || stop '已有部署任务运行中'
+        fi
+        local existing
+        existing=$(find "$root" -mindepth 1 -maxdepth 1 ! -name .proxypilot.lock -print -quit)
+        [[ -z $existing ]] || stop '部署目录已有文件，不能重新规划；请检查现场'
+    fi
+    [[ -f $profile ]] || return 0
+    [[ -f $base/.proxypilot-bootstrap && ! -L $base/.proxypilot-bootstrap &&
+       $(cat "$base/.proxypilot-bootstrap") == proxypilot-bootstrap-v1 &&
+       ! -e $base/.bootstrap.lock && ! -L $base/.bootstrap.lock &&
+       ! -L $base/cli ]] || stop '引导目录未纳管或仍被锁定，保留现场'
+    printf '发现上次未完成的规划。重新填写会归档旧规划和工具入口，保留 Docker 及已下载的工具。\n'
+    if single_port_plan; then
+        choice=$(ask '1 保留规划并刷新工具入口，2 从头填写，回车退出：')
+    else
+        choice=$(ask '旧规划与 8443/TCP 单端口不兼容。输入 2 从头填写，回车退出：')
+        [[ $choice == 2 ]] || stop '保留原规划'
+    fi
+    [[ $choice == 1 || $choice == 2 ]] || stop '保留原规划'
+    archive=$(mktemp -d "$base/previous-XXXXXX")
+    printf '旧现场保存在 %s\n' "$archive"
+    if [[ -d $base/cli ]]; then mv -- "$base/cli" "$archive/cli"; fi
+    if [[ $choice == 2 ]]; then mv -- "$profile" "$archive/plan.json"; fi
+)
 wizard() {
     local base=/opt/proxypilot-setup root=/opt/s-ui cli profile phase
     cli=$base/cli/proxypilot
@@ -97,21 +131,20 @@ wizard() {
     if [[ -e $base || -L $base ]]; then
         [[ -d $base && ! -L $base && $(stat -c '%u:%a' "$base") == 0:700 ]] || stop '安装工具目录归属或权限不符'
     fi
-    if [[ -f $profile ]]; then
-        jq -e '.ports.proxy_tcp == 8443 and .ports.proxy_range == null' "$profile" >/dev/null ||
-            stop '已有规划不符合 8443/TCP 单端口要求，请先检查旧部署；未修改'
+    if [[ -e $profile || -L $profile ]]; then
+        [[ -f $profile && ! -L $profile ]] || stop '规划路径异常，保留现场'
     fi
     if [[ -e $root || -L $root ]]; then
-        [[ -d $root && ! -L $root && -f $profile && ! -L $base ]] || stop '已有部署目录，未确认归属，保持只读'
+        [[ -d $root && ! -L $root && ! -L $base ]] || stop '已有部署目录，未确认归属，保持只读'
         if [[ -f $root/state/install.json ]]; then
+            if [[ ! -f $profile ]] || ! single_port_plan; then stop '已有部署缺少兼容的单端口规划，请先检查旧部署；未修改'; fi
             [[ $(stat -c '%u:%a' "$root") == 0:700 && ! -L $root/runtime && ! -L $root/runtime/proxypilot ]] || stop '运行目录权限或路径不符'
             jq -e '.owner=="proxypilot" and .project=="proxypilot"' "$root/state/install.json" >/dev/null || stop '部署归属不符'
             jq -es 'length==2 and .[0]==.[1]' "$profile" "$root/deployment.json" >/dev/null || stop '已有部署配置不同，请人工检查'
-        else
-            [[ -z $(find "$root" -mindepth 1 ! -name .proxypilot.lock -print -quit) ]] || stop '已有未完成的部署，请检查现场'
         fi
     fi
     if [[ ! -f $root/state/install.json ]]; then
+        retry_plan
         PROXYPILOT_WIZARD=1 bash "$src/bootstrap.sh" --prefix "$base"
         if [[ -f $profile ]]; then
             jq '{host,domains,ports,images}' "$profile"

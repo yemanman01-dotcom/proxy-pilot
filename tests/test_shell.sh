@@ -54,6 +54,35 @@ test_config() {
     expect_fail bash "$REPO/proxypilot" --config "$CASE/config.json" backup --image invalid
     [[ ! -e $CASE/deploy/.proxypilot.lock ]] || fail 'invalid command created a lock'
 }
+test_retry() {
+    # shellcheck source=install.sh
+    source "$REPO/install.sh"
+    local base=$CASE/setup root=$CASE/deploy profile=$CASE/setup/plan.json
+    mkdir -p "$base/cli"
+    echo proxypilot-bootstrap-v1 >"$base/.proxypilot-bootstrap"
+    touch "$root/.proxypilot.lock" "$base/cli/old"
+    jq '.ports.proxy_range="tcp+udp"' "$CASE/config.json" >"$profile"
+    expect_fail retry_plan <<<1
+    expect_fail retry_plan <<<""
+    mkdir "$root/db"
+    expect_fail retry_plan <<<2
+    rmdir "$root/db"
+    [[ -f $profile && -f $base/cli/old ]] || fail 'unsafe restart'
+    retry_plan <<<2
+    [[ ! -e $profile && ! -e $base/cli && -f $root/.proxypilot.lock ]] || fail 'old plan still active'
+    local saved
+    saved=$(find "$base" -name plan.json)
+    [[ -f ${saved%/*}/cli/old ]] || fail 'prior tools lost'
+    jq -e '.ports.proxy_range=="tcp+udp"' "$saved" >/dev/null
+    retry_plan </dev/null
+    cp "$CASE/config.json" "$profile"
+    mkdir "$base/cli"
+    retry_plan <<<1
+    cmp "$CASE/config.json" "$profile"
+    [[ ! -e $base/cli ]] || fail 'stale tools retained'
+    retry_plan <<<2
+    [[ ! -e $profile ]] || fail 'compatible plan not reset'
+}
 test_wizard() {
     # shellcheck source=install.sh
     source "$REPO/install.sh"
@@ -81,7 +110,8 @@ test_wizard() {
     jq -e '.services["s-ui"].ports == ["127.0.0.1:12095:2095/tcp","0.0.0.0:8443:8443/tcp"]' "$CASE/deploy/compose.yaml" >/dev/null
     harness 'run() { echo "LISTEN 0 10 *:30000 *:*"; }; port_check'
     jq '.host.public_ipv4="192.0.2.11"' "$profile" >"$CASE/config.json"
-    if harness 'dns_check'; then fail 'wrong planned IP accepted'; fi
+    expect_fail harness dns_check
+    grep -q 'domains.panel' "$CASE/error" || fail 'missing DNS field'
 }
 test_bindings() {
     jq -n '
@@ -277,7 +307,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings retry wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"
