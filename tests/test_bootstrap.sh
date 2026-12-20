@@ -28,8 +28,12 @@ load_bootstrap() {
 }
 test_package() {
     bash "$REPO/scripts/package.sh" "$CASE/package"
+    bash -n "$CASE/package/install.sh"
+    sed -n "/^base64 -d /,/^PAYLOAD$/p" "$CASE/package/install.sh" | sed '1d;$d' | base64 -d >"$CASE/archive"
+    cmp "$CASE/archive" "$CASE/package/proxypilot.tar.gz"
     (cd "$CASE/package" && sha256sum -c proxypilot.tar.gz.sha256)
     tar -tzf "$CASE/package/proxypilot.tar.gz" >"$CASE/entries"
+    grep -qx proxy-pilot/install.sh "$CASE/entries"
     grep -qx proxy-pilot/bootstrap.sh "$CASE/entries"
     grep -qx proxy-pilot/lib/core.sh "$CASE/entries"
     if grep -Eq '(\.py$|/db/|/backups/|/secrets/|/tests/|/deployment.json$)' "$CASE/entries"; then fail 'unexpected packaged content'; fi
@@ -74,6 +78,14 @@ test_docker_fresh() {
     grep -q 'docker-ce=5:29.0.0-1~ubuntu.24.04~noble' "$CASE/calls" || fail 'unversioned Docker installation'
     [[ -f $PREFIX/docker-packages.installed ]] || fail 'installation versions not recorded'
     grep -q 'systemctl enable --now docker' "$CASE/calls"
+}
+test_policy_failure() {
+    load_bootstrap
+    bootstrap_has_docker() { return 1; }
+    touch "$CASE/fail-policy"
+    if (bootstrap_docker "$CASE/etc") >"$CASE/error" 2>&1; then fail 'policy failure ignored'; fi
+    [[ ! -e $PREFIX/docker-packages.pending ]] || fail 'recorded incomplete versions'
+    ! grep -q 'apt-get install' "$CASE/calls" || fail 'installation after failed query'
 }
 test_docker_retry_own_source() {
     load_bootstrap
@@ -139,7 +151,7 @@ if [[ ${1:-} == --case ]]; then CASE=$2; export CASE; fixture; "$3"; exit; fi
 SUITE=$(mktemp -d); SUITE=$(cd "$SUITE" && pwd -P)
 trap 'rm -rf -- "$SUITE"' EXIT
 failed=0; count=0
-for name in package acme bad_archive download_failure redacted_diagnostic docker_fresh docker_retry_own_source docker_existing conflict config_preserved cli_preserved main main_failure; do
+for name in package acme bad_archive download_failure redacted_diagnostic docker_fresh policy_failure docker_retry_own_source docker_existing conflict config_preserved cli_preserved main main_failure; do
     mkdir "$SUITE/$name"
     if bash "$0" --case "$SUITE/$name" "test_$name" >"$SUITE/$name/output" 2>&1; then printf 'PASS %s\n' "$name"
     else printf 'FAIL %s\n' "$name"; cat "$SUITE/$name/output"; failed=$((failed+1)); fi

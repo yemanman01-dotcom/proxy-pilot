@@ -8,11 +8,11 @@ proxy_tls() {
     domain=$(cfg '.domains.proxy')
     new_work
     tls=$(mktemp "$WORK/tls-XXXXXX")
-    RUN_TIMEOUT=20 run openssl s_client -connect "$domain:8443" -servername "$domain" \
+    RUN_TIMEOUT=20 run openssl s_client -connect "$domain:$(cfg '.ports.proxy_tcp')" -servername "$domain" \
         -verify_return_error -verify_hostname "$domain" </dev/null >"$tls"
     expected=$(run openssl x509 -in "$ROOT/cert/current/fullchain.pem" -outform DER | sha256sum)
     actual=$(run openssl x509 -in "$tls" -outform DER | sha256sum)
-    [[ $actual == "$expected" ]] || die '8443 实际证书与发布证书不同'
+    [[ $actual == "$expected" ]] || die '代理端口实际证书与发布证书不同'
 }
 verify_images() {
     local ids data entry service component ref actual
@@ -76,9 +76,14 @@ accept() {
 port_bindings() {
     local data
     data=$(run docker inspect "$(compose ps -q s-ui)" "$(compose ps -q caddy)")
-    jq -e 'length == 2 and all(.[];
+    jq -e --arg panel "$(cfg '.ports.panel_loopback')" --arg proxy "$(cfg '.ports.proxy_tcp')" --arg mode "$(cfg '.ports.proxy_range // "off"')" '
+        def bindings($proto):
+          [range(30000;31001) | tostring | {key:(. + "/" + $proto),value:[{HostIp:"0.0.0.0",HostPort:.}]}] | from_entries;
+        (map(.Config.Labels["com.docker.compose.service"]) | sort) == ["caddy","s-ui"] and all(.[];
         if .Config.Labels["com.docker.compose.service"] == "s-ui" then
-          .HostConfig.PortBindings == {"2095/tcp":[{HostIp:"127.0.0.1",HostPort:"2095"}],"8443/tcp":[{HostIp:"0.0.0.0",HostPort:"8443"}]}
+          .HostConfig.PortBindings == ({"2095/tcp":[{HostIp:"127.0.0.1",HostPort:$panel}],"8443/tcp":[{HostIp:"0.0.0.0",HostPort:$proxy}]}
+            + (if $mode != "off" then bindings("tcp") else {} end)
+            + (if $mode == "tcp+udp" then bindings("udp") else {} end))
         else .HostConfig.PortBindings == {"80/tcp":[{HostIp:"0.0.0.0",HostPort:"80"}],"443/tcp":[{HostIp:"0.0.0.0",HostPort:"443"}]} end)' <<<"$data" >/dev/null || die '端口暴露与基线不符'
 }
 doctor() {
@@ -101,9 +106,9 @@ containers|require_running|检查所需容器；Running 不能代替代理验收
 image-digests|verify_images|核对容器引用和镜像 ID
 proxy-certificate|cert_check|核对证书链、域名、有效期和密钥
 web-TLS/auth|web_check|核对 TLS 和阶段对应的 HTTP 状态
-proxy-TLS-8443|proxy_tls|核对入站实际证书
+proxy-TLS|proxy_tls|核对入站实际证书
 renewal-timer|timer_check|检查续期 timer
-ports|port_bindings|2095 仅回环，2096 不发布，代理仅 TCP 8443
+ports|port_bindings|面板仅回环，2096 不发布，核对主代理 TCP 端口和规划的代理端口段
 EOF
     if [[ -e $ROOT/cert/.live ]]; then
         if check_action acceptance_check; then status=PASS; else status=FAIL; failures=1; fi

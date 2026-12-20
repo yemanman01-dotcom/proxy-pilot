@@ -21,7 +21,13 @@ def valid_config:
     and (. == $c.domains.zone or endswith("." + $c.domains.zone))))
   and ([.domains.panel,.domains.subscription,.domains.proxy] | unique | length == 3)
   and (.images.sui | image) and (.images.caddy | image)
-  and (.ports == {panel_loopback:2095,subscription_internal:2096,proxy_tcp:8443,http_tcp:80,https_tcp:443})
+  and (.host.public_ipv4 == null or ((.host.public_ipv4 | ip) >= 0))
+  and (.ports | .subscription_internal == 2096 and .http_tcp == 80 and .https_tcp == 443
+    and all([.proxy_tcp,.panel_loopback][]; type == "number" and floor == . and . >= 1024 and . <= 65535)
+    and ([.proxy_tcp,.panel_loopback,2096] | unique | length == 3))
+  and (.ports.proxy_range == null or (
+    (.ports.proxy_range == "tcp" or .ports.proxy_range == "tcp+udp")
+    and all([.ports.panel_loopback,.ports.proxy_tcp,.host.ssh_port // 22][]; . < 30000 or . > 31000)))
   and .acme.server == "letsencrypt" and .acme.keylength == "ec-384"
   and (.acme.email | type == "string" and test("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"))
   and (.acme.executable | type == "string" and test("^/[A-Za-z0-9_./-]+$"))

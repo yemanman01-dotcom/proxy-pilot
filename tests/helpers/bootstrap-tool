@@ -8,7 +8,11 @@ case "$tool" in
         else printf 'v2.40.0\n'; fi;;
     apt-get)
         if [[ -e $CASE/fail-apt ]]; then printf 'E: simulated repository metadata failure\n' >&2; exit 100; fi;;
-    apt-cache) printf '%s\n' '  Candidate: 5:29.0.0-1~ubuntu.24.04~noble';;
+    apt-cache)
+        if [[ -e $CASE/fail-policy ]]; then echo 'policy query failed' >&2; exit 100; fi
+        printf '%s\n' '  Candidate: 5:29.0.0-1~ubuntu.24.04~noble'
+        # More than one pipe buffer, like a repository with many versions.
+        awk 'BEGIN {for (i=0; i<20000; i++) print "     older-version 500"}';;
     dpkg-query)
         # Literal dpkg-query format string, not a shell variable.
         # shellcheck disable=SC2016

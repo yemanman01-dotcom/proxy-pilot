@@ -102,7 +102,9 @@ EOF
     bootstrap_run apt-get update
     local -a pinned=()
     for package in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
-        candidate=$(apt-cache policy "$package" | awk '/Candidate:/ {print $2; exit}')
+        # Read the entire version table to avoid SIGPIPE under pipefail.
+        bootstrap_run env LC_ALL=C apt-cache policy "$package"
+        candidate=$(awk '$1 == "Candidate:" && !seen++ {print $2}' "$BOOT_WORK/command.stdout")
         [[ -n $candidate && $candidate != '(none)' && $candidate =~ ^[A-Za-z0-9.+:~_-]+$ ]] || bootstrap_fail '官方软件源没有可安装的 Docker 版本'
         if [[ $package == docker-ce ]]; then
             local engine=${candidate#*:}; engine=${engine%%.*}
@@ -238,6 +240,7 @@ bootstrap_main() {
     bootstrap_cli
     bootstrap_config
     bootstrap_check
+    if [[ ${PROXYPILOT_WIZARD:-0} == 1 ]]; then return 0; fi
     printf 'NEXT sudo nano %s/deployment.json\n' "$PREFIX"
     printf 'NEXT sudo %s/cli/proxypilot --config %s/deployment.json validate\n' "$PREFIX" "$PREFIX"
     printf 'NEXT sudo %s/cli/proxypilot --config %s/deployment.json install --phase prepare\n' "$PREFIX" "$PREFIX"

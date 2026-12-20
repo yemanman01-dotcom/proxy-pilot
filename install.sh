@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set +x
+set -Eeuo pipefail
+umask 077
+
+stop() { printf 'STOP %s\n' "$*" >&2; exit 1; }
+ask() {
+    local input
+    printf '%s ' "$1" >&2
+    IFS= read -r input || stop '输入中断，可重跑安装器'
+    printf '%s' "${input:-${2:-}}"
+}
+confirm() { [[ $(ask "$1 输入 yes 确认：") == yes ]] || stop '未确认，已停止'; }
+image_ref() {
+    local repo=$1 tag digest
+    tag=$(ask "$repo 明确版本标签（不接受 latest）：")
+    [[ $tag =~ ^v?[0-9][A-Za-z0-9_.-]{0,126}$ ]] || stop '需要数字版本标签，可带 v 前缀'
+    digest=$(docker buildx imagetools inspect "$repo:$tag" | awk '$1=="Digest:" && !seen++ {print $2}')
+    [[ $digest =~ ^sha256:[a-f0-9]{64}$ && ! $digest =~ ^sha256:0+$ ]] || stop '无法解析镜像摘要'
+    printf '%s@%s' "$repo" "$digest"
+}
+plan() {
+    local mode value ip zone panel sub proxy email ssh loop port sui caddy candidate
+    ip=$(ask 'VPS 公网 IPv4（须在本机网卡上）：')
+    zone=$(ask 'Cloudflare 根域名：')
+    [[ -n $zone && $zone != example.com ]] || stop '请填写实际域名'
+    panel=$(ask "面板域名 [panel.$zone]：" "panel.$zone")
+    sub=$(ask "订阅域名 [sub.$zone]：" "sub.$zone")
+    proxy=$(ask "代理域名 [proxy.$zone]：" "proxy.$zone")
+    email=$(ask '证书联系邮箱：')
+    ssh=$(ask '当前 SSH 端口 [22]（仅用于隧道提示）：' 22)
+    loop=$(ask '面板本机回环端口 [2095]：' 2095)
+    port=$(ask '公网代理 TCP 端口 [8443]：' 8443)
+    mode=tcp+udp
+    for value in "$ssh" "$loop" "$port"; do
+        [[ $value =~ ^[1-9][0-9]{0,4}$ && $value -le 65535 ]] || stop '端口格式无效'
+        (( value < 30000 || value > 31000 )) || stop 'SSH、回环及主代理端口不能占用额外代理端口段'
+    done
+    [[ $ssh != "$loop" && $ssh != "$port" && $ssh != 80 && $ssh != 443 && $ssh != 2096 ]] || stop 'SSH 端口冲突'
+    candidate=$(mktemp "$base/.plan-XXXXXX")
+    jq --arg ip "$ip" --arg zone "$zone" --arg panel "$panel" --arg sub "$sub" --arg proxy "$proxy" \
+        --arg email "$email" --argjson ssh "$ssh" --argjson loop "$loop" --argjson port "$port" --arg mode "$mode" '
+        .host.public_ipv4=$ip | .host.ssh_port=$ssh |
+        .domains={zone:$zone,panel:$panel,subscription:$sub,proxy:$proxy} |
+        .acme.email=$email | .ports.panel_loopback=$loop | .ports.proxy_tcp=$port | .ports.proxy_range=$mode' \
+        "$base/deployment.json" >"$candidate"
+    "$cli" --config "$candidate" validate
+    sui=$(image_ref alireza7/s-ui)
+    caddy=$(image_ref caddy)
+    jq --arg sui "$sui" --arg caddy "$caddy" '.images={sui:$sui,caddy:$caddy}' "$candidate" >"$candidate.ready"
+    "$cli" --config "$candidate.ready" validate
+    jq '{host,domains,ports,images}' "$candidate.ready"
+    printf '请核对云安全组与主机防火墙：保留 SSH %s，放行 TCP 80、443、%s 和 30000–31000 (%s)。不要开放面板和订阅内部端口。\n' "$ssh" "$port" "$mode"
+    confirm '确认以上规划并开始部署？'
+    ln "$candidate.ready" "$profile"
+    unlink "$candidate.ready"
+    unlink "$candidate"
+}
+stage() { "$cli" --config "$profile" install --phase "$@"; }
+field() { jq -er "$1" "$profile"; }
+panel_setup() {
+    local loop auth user pending
+    loop=$(field '.ports.panel_loopback')
+    cat <<EOF
+请在自己的电脑另开 SSH 终端，将 USER 换成登录用户名：
+ssh -N -p $(field '.host.ssh_port') -L $loop:127.0.0.1:$loop USER@$(field '.host.public_ipv4')
+浏览器打开 http://127.0.0.1:$loop/app/
+登录 S-UI 管理员账户（首次尝试 admin，以所选版本初始化说明为准）。
+更换默认用户名和密码，重新登录。Trusted Proxies 只填 $(field '.network.caddy_ip')。
+设置容器内 TCP 8443 的 TLS 入站，客户端使用公网端口 $(field '.ports.proxy_tcp')。
+$(if [[ $(field '.ports.proxy_range // "off"') != off ]]; then printf '额外代理入站使用 30000–31000 (%s)，容器与客户端端口相同，逐个验证实际流量。' "$(field '.ports.proxy_range')"; fi)
+证书 /app/cert/current/fullchain.pem，私钥 /app/cert/current/key.pem。
+EOF
+    confirm '已更换 S-UI 管理员凭据、验证登录并设置可信代理？'
+    auth=$base/caddy-auth.json
+    if [[ ! -e $auth ]]; then
+        user=$(ask '独立的 Caddy 管理入口用户名：')
+        [[ $user =~ ^[A-Za-z0-9_-]{1,64}$ ]] || stop '用户名格式无效'
+        pending=$(mktemp "$base/.auth-XXXXXX")
+        systemd-ask-password '独立的 Caddy 密码：' |
+            docker compose --project-name proxypilot --project-directory "$root" -f "$root/compose.yaml" exec -T caddy caddy hash-password |
+            jq -Re --arg user "$user" 'select(test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")) | {username:$user,hash:.}' >"$pending"
+        ln "$pending" "$auth"
+        unlink "$pending"
+    fi
+    stage publish --auth-file "$auth" --panel-initialized --trusted-proxy-confirmed
+}
+wizard() {
+    local base=/opt/proxypilot-setup root=/opt/s-ui cli profile phase
+    cli=$base/cli/proxypilot
+    profile=$base/plan.json
+    exec 8>/run/proxypilot-setup.lock
+    flock -n 8 || stop '已有安装任务'
+    if [[ -e $base || -L $base ]]; then
+        [[ -d $base && ! -L $base && $(stat -c '%u:%a' "$base") == 0:700 ]] || stop '安装工具目录归属或权限不符'
+    fi
+    if [[ -e $root || -L $root ]]; then
+        [[ -d $root && ! -L $root && -f $profile && ! -L $base ]] || stop '已有部署目录，未确认归属，保持只读'
+        if [[ -f $root/state/install.json ]]; then
+            [[ $(stat -c '%u:%a' "$root") == 0:700 && ! -L $root/runtime && ! -L $root/runtime/proxypilot ]] || stop '运行目录权限或路径不符'
+            jq -e '.owner=="proxypilot" and .project=="proxypilot"' "$root/state/install.json" >/dev/null || stop '部署归属不符'
+            jq -es 'length==2 and .[0]==.[1]' "$profile" "$root/deployment.json" >/dev/null || stop '已有部署配置不同，请人工检查'
+        else
+            [[ -z $(find "$root" -mindepth 1 ! -name .proxypilot.lock -print -quit) ]] || stop '已有未完成的部署，请检查现场'
+        fi
+    fi
+    if [[ ! -f $root/state/install.json ]]; then
+        PROXYPILOT_WIZARD=1 bash "$src/bootstrap.sh" --prefix "$base"
+        if [[ -f $profile ]]; then
+            jq '{host,domains,ports,images}' "$profile"
+            confirm '继续使用已保存的安装规划？'
+        else
+            plan
+        fi
+        stage prepare
+    fi
+    cli=$root/runtime/proxypilot
+    profile=$root/deployment.json
+    phase=$(jq -er '.phase' "$root/state/install.json")
+    case "$phase" in
+        prepared) stage web ;&
+        web)
+            (
+                CF_Token=$(systemd-ask-password 'Cloudflare DNS Token（仅用于签发）：')
+                export CF_Token
+                stage cert
+            ) ;&
+        cert) stage panel ;&
+        panel) panel_setup ;&
+        publish) printf '管理入口 https://%s/app/，先用 Caddy 用户，再用已修改的 S-UI 管理员账户。请完成独立客户端验收，见 README。\n' "$(field '.domains.panel')" ;;
+        *) stop '未知部署阶段' ;;
+    esac
+}
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    [[ $EUID == 0 && -t 0 ]] || stop '请在交互式终端运行 sudo bash install.sh'
+    src=$(cd -- "$(dirname -- "$0")" && pwd -P)
+    wizard
+fi

@@ -3,7 +3,9 @@ render_compose() {
     jq '{services:{"s-ui":{image:.images.sui,hostname:"s-ui",tty:true,entrypoint:"./entrypoint.sh",
         restart:"unless-stopped",logging:{driver:"json-file",options:{"max-size":"10m","max-file":"3"}},
         volumes:["./db:/app/db","./cert:/app/cert:ro"],expose:["2095","2096"],
-        ports:["127.0.0.1:2095:2095/tcp","0.0.0.0:8443:8443/tcp"],
+        ports:(["127.0.0.1:\(.ports.panel_loopback):2095/tcp","0.0.0.0:\(.ports.proxy_tcp):8443/tcp"]
+            + (if .ports.proxy_range then ["0.0.0.0:30000-31000:30000-31000/tcp"] else [] end)
+            + (if .ports.proxy_range == "tcp+udp" then ["0.0.0.0:30000-31000:30000-31000/udp"] else [] end)),
         networks:{backend:{ipv4_address:.network.sui_ip}}},
         caddy:{image:.images.caddy,restart:"unless-stopped",
         logging:{driver:"json-file",options:{"max-size":"10m","max-file":"3"}},
@@ -118,6 +120,9 @@ dns_check() {
         # the host has no IPv6 interface, hiding a stale public DNS record.
         v4=$(run dig +time=5 +tries=1 +noall +answer "$domain" A | awk '$4 == "A" {print $5}')
         v6=$(run dig +time=5 +tries=1 +noall +answer "$domain" AAAA | awk '$4 == "AAAA" {print $5}')
+        if [[ $(cfg '.host.public_ipv4 // "unset"') != unset ]]; then
+            [[ $v4 == "$(cfg '.host.public_ipv4')" ]] || die 'A 记录与规划的公网 IPv4 不一致'
+        fi
         answers=$(printf '%s\n%s\n' "$v4" "$v6" | sed '/^$/d' | sort -u)
         [[ -n $answers ]] || die 'DNS 解析失败'
         jq -en --arg a "$answers" --argjson local "$local_addresses" \
@@ -125,9 +130,17 @@ dns_check() {
     done
 }
 port_check() {
-    local ports
+    local ports mode udp
+    mode=$(cfg '.ports.proxy_range // "off"')
     ports=$(run ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}')
-    if grep -Eq '^(80|443|2095|2096|8443)$' <<<"$ports"; then die '目标端口被占用；不自动接管'; fi
+    if [[ $mode != off ]]; then
+        if grep -Eq '^(30[0-9]{3}|31000)$' <<<"$ports"; then die '代理端口段 30000–31000/TCP 已有占用'; fi
+        if [[ $mode == tcp+udp ]]; then
+            udp=$(run ss -H -uan | awk '{n=split($4,a,":"); print a[n]}')
+            if grep -Eq '^(30[0-9]{3}|31000)$' <<<"$udp"; then die '代理端口段 30000–31000/UDP 已有占用'; fi
+        fi
+    fi
+    if grep -Eq "^(80|443|$(cfg '.ports.panel_loopback')|2096|$(cfg '.ports.proxy_tcp'))$" <<<"$ports"; then die '目标端口被占用；不自动接管'; fi
 }
 install_runtime() {
     local file name
@@ -209,7 +222,7 @@ install() {
             # Poll through separate Bash so failed probes cannot disable errexit.
             local attempt ok=0
             for attempt in {1..12}; do
-                if printf 'url = "http://127.0.0.1:2095%s"\n' "$(cfg '.panel_path')" |
+                if printf 'url = "http://127.0.0.1:%s%s"\n' "$(cfg '.ports.panel_loopback')" "$(cfg '.panel_path')" |
                     timeout 40 curl --silent --show-error --max-time 30 --noproxy '*' --config - --output /dev/null --write-out '%{http_code}' 2>/dev/null |
                     grep -qx 200; then ok=1; break; fi
                 [[ $attempt == 12 ]] || sleep 3

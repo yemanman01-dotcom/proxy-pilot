@@ -44,7 +44,8 @@ test_config() {
     local expression
     for expression in '.images.sui="repo:latest"' '.network.caddy_ip="172.29.84.130"' \
         '.network.subnet="172.29.84.1/24"' '.network.gateway="999.0.0.1"' \
-        '.network.dynamic_range="172.29.85.128/25"' '.ports.panel_loopback=8080' \
+        '.network.dynamic_range="172.29.85.128/25"' '.ports.panel_loopback=8443' '.ports.proxy_tcp=65536' '.ports.proxy_range="tcp"|.host.ssh_port=31000' \
+        '.ports.proxy_range="tcp+udp"|.ports.panel_loopback=30000' '.ports.proxy_range="udp"' '.host.public_ipv4="invalid"' \
         '.domains.panel="bad.example.com\nmalicious"' '.acme.executable="/tmp/a;bad"' '.host.install_dir += "\n"' \
         '.host.install_dir="/opt/../tmp"' '.domains.proxy=.domains.panel'; do
         jq "$expression" "$CASE/config.json" >"$CASE/bad.json"
@@ -53,12 +54,47 @@ test_config() {
     expect_fail bash "$REPO/proxypilot" --config "$CASE/config.json" backup --image invalid
     [[ ! -e $CASE/deploy/.proxypilot.lock ]] || fail 'invalid command created a lock'
 }
+test_wizard() {
+    # shellcheck source=install.sh
+    source "$REPO/install.sh"
+    local base=$CASE cli=$REPO/proxypilot profile=$CASE/plan.json
+    cp "$CASE/config.json" "$CASE/deployment.json"
+    docker() { printf 'Digest: sha256:%064d\n' 1; }
+    printf '%s\n' 192.0.2.10 demo.test '' '' '' ops@demo.test 2222 12095 18443 v1.2 2.8 >"$CASE/input"
+    if (cat "$CASE/input"; echo no) | bash -c 'source "$REPO/install.sh"; base=$CASE; cli=$REPO/proxypilot; profile=$CASE/plan.json; docker() { printf "Digest: sha256:%064d\n" 1; }; plan'; then fail 'cancel ignored'; fi
+    [[ ! -e $profile ]] || fail 'cancel saved plan'
+    echo yes >>"$CASE/input"
+    plan <"$CASE/input"
+    unset -f docker
+    cp "$profile" "$CASE/config.json"
+    harness 'lock; prepare; managed'
+    jq -e '.services["s-ui"].ports == ["127.0.0.1:12095:2095/tcp","0.0.0.0:18443:8443/tcp","0.0.0.0:30000-31000:30000-31000/tcp","0.0.0.0:30000-31000:30000-31000/udp"]' "$CASE/deploy/compose.yaml" >/dev/null
+    expect_fail harness 'run() { echo "LISTEN 0 10 *:30000 *:*"; }; port_check'
+    expect_fail harness 'run() { if [[ $3 == -uan ]]; then echo "UNCONN 0 0 *:31000 *:*"; fi; }; port_check'
+    jq '.host.public_ipv4="192.0.2.11"' "$profile" >"$CASE/config.json"
+    if harness 'dns_check'; then fail 'wrong planned IP accepted'; fi
+}
+test_bindings() {
+    jq -n '
+        def entry($p;$proto;$host):
+            {key:(($p|tostring)+"/"+$proto),value:[{HostIp:$host,HostPort:($p|tostring)}]};
+        def service($name;$ports):
+            {Config:{Labels:{"com.docker.compose.service":$name}},HostConfig:{PortBindings:($ports|from_entries)}};
+        [service("caddy";[entry((80,443);"tcp";"0.0.0.0")]),
+         service("s-ui";[entry(2095;"tcp";"127.0.0.1"),entry(8443;"tcp";"0.0.0.0"),
+           entry(range(30000;31001);("tcp","udp");"0.0.0.0")])]' >"$CASE/bindings"
+    harness 'run() { cat "$CASE/bindings"; }; port_bindings'
+    jq 'del(.[1].HostConfig.PortBindings["30500/udp"])' "$CASE/bindings" >"$CASE/missing"
+    expect_fail harness 'run() { cat "$CASE/missing"; }; port_bindings'
+    harness 'CONFIG=$(jq "del(.ports.proxy_range)" <<<"$CONFIG"); render_compose' |
+        jq -e '.services["s-ui"].ports | length == 2' >/dev/null
+}
 test_prepare() {
     harness 'lock; prepare; prepare; managed'
     [[ -x $CASE/deploy/runtime/proxypilot ]] || fail 'runtime missing'
     bash "$CASE/deploy/runtime/proxypilot" --config "$CASE/deploy/deployment.json" validate
     [[ -z $(find "$CASE/deploy/runtime" -name '*.py') ]] || fail 'Python deployed'
-    jq -e '.services["s-ui"].ports == ["127.0.0.1:2095:2095/tcp","0.0.0.0:8443:8443/tcp"]' "$CASE/deploy/compose.yaml" >/dev/null
+    jq -e '.services["s-ui"].ports == ["127.0.0.1:2095:2095/tcp","0.0.0.0:8443:8443/tcp","0.0.0.0:30000-31000:30000-31000/tcp","0.0.0.0:30000-31000:30000-31000/udp"]' "$CASE/deploy/compose.yaml" >/dev/null
 }
 test_foreign() {
     printf keep >"$CASE/deploy/foreign"
@@ -233,7 +269,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

@@ -16,6 +16,7 @@
 - Caddy 数据在 /opt/s-ui/caddy/data（容器 /data/caddy/certificates），代理证书在 /opt/s-ui/cert/us（容器 /app/cert/us）。
 - install-cert 先复制再执行钩子；失败后核对 staging，手动修复并复跑钩子后重新绑定 reloadcmd。
 - 续期在 staging 校验后保留上一份有效证书；验收失败明确报错并保留旧版本，不无限重启。
+- 新装保留 8443/TCP，另规划 30000–31000/TCP 和 UDP 同号发布；云安全组、主机转发规则和每个入站的外部流量分别验收。
 - 2096 不发布宿主机，反代用服务名，Trusted Proxies 只包含实际 Caddy 地址。
 - 旧网络迁移属于显式维护操作，先检查端点和宿主机端口、备份、仅重建目标项目网络，核对 IPAM/pool 后分阶段启动。
 - 升级需记录旧 digest、数据库及配置一致性备份，验收面板、订阅、实际代理及 TLS；数据库迁移时必须配套回滚。

@@ -36,6 +36,7 @@
     "panel_loopback": 2095,
     "subscription_internal": 2096,
     "proxy_tcp": 8443,
+    "proxy_range": "tcp+udp",
     "http_tcp": 80,
     "https_tcp": 443
   },
