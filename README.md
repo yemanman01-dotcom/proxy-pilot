@@ -78,6 +78,8 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 - 规划兼容时可输入 `1` 继续。如果只修正了 DNS，等解析生效后直接继续。回车退出并保留现场。
 - 报错中的 `domains.panel`、`domains.subscription`、`domains.proxy` 分别表示面板、订阅和代理域名。三个域名的 A 记录必须各自只指向填写的公网 IPv4，Cloudflare 设为 DNS only。
 
+看到 `PASS 安装阶段：cert` 后若仍然退出，代理证书已签发。重跑会从面板阶段继续，无需准备第二份 Token。若面板仍未启动，请保留新的 `FAIL` 提示，安装器会标出失败环节。
+
 向导使用 `/opt/proxypilot-setup` 保存工具、安装规划和 Caddy 凭据哈希，与旧版 `/opt/proxypilot` 分开。运行部署位于 `/opt/s-ui`。仅对配置一致的向导部署按已完成阶段继续，未纳管目录或配置冲突时停止。保留现场，勿删除数据库或证书。手工操作见[分阶段安装](docs/manual-install.md)。
 
 ## 6. 验收实际代理

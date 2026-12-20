@@ -3,7 +3,23 @@
 exec 3>&2
 die() { FAIL_REPORTED=1; printf 'FAIL %s\n' "$*" >&3; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "缺少前置工具：$1"; }
-run() { timeout "${RUN_TIMEOUT:-180}" "$@" 2>/dev/null || die '外部命令失败或超时；操作停止，原始输出已隐藏'; }
+run() {
+    local rc diagnostic
+    if [[ ${RUN_CONTEXT:-} == '启动 S-UI 容器' ]]; then
+        # Compose errors can include addresses or paths. Only print fixed categories.
+        if diagnostic=$(LC_ALL=C timeout "${RUN_TIMEOUT:-180}" "$@" 2>&1 >/dev/null); then return; else rc=$?; fi
+        case "$diagnostic" in
+            *'port is already allocated'*|*'address already in use'*) die '启动 S-UI 容器失败：代理 8443 或面板回环端口已被占用，检查监听进程和其他容器的端口映射';;
+            *'no space left on device'*) die '启动 S-UI 容器失败：Docker 存储空间或 inode 不足';;
+            *'exec format error'*|*'entrypoint.sh'*'no such file or directory'*) die '启动 S-UI 容器失败：检查镜像的架构与入口脚本';;
+            *'iptables'*|*'nftables'*) die '启动 S-UI 容器失败：Docker 无法配置防火墙或转发规则，请在 VPS 本地检查 Docker 服务';;
+        esac
+    else
+        if timeout "${RUN_TIMEOUT:-180}" "$@" 2>/dev/null; then return; else rc=$?; fi
+    fi
+    if [[ $rc == 124 ]]; then die "${RUN_CONTEXT:-外部命令}超时；操作停止"; fi
+    die "${RUN_CONTEXT:-外部命令}失败（退出码 $rc）；操作停止，原始输出已隐藏"
+}
 cfg() { jq -er "$1" <<<"$CONFIG"; }
 new_work() { if [[ -z ${WORK:-} ]]; then WORK=$(mktemp -d); fi; }
 atomic() {

@@ -110,7 +110,7 @@ test_token_guide() {
     [[ ! -e $CASE/stages ]] || fail 'issued without input'
     rm "$CASE/empty"
     certificate_setup >"$CASE/guide" 2>&1
-    grep -Fq 'Specific zone → example.com' "$CASE/guide"
+    grep -Fq '特定区域 → example.com' "$CASE/guide"
     grep -Fq 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' "$CASE/guide"
     if grep -q TEST_INPUT_ONLY "$CASE/guide" || [[ -v CF_Token ]]; then fail 'credential escaped scope'; fi
     mkdir "$root/cert-stage"
@@ -188,6 +188,17 @@ test_install_stages() {
     # Systemd unit installation is replaced; ACME argv, staging and the actual
     # installed Bash callback are exercised without writing host units.
     harness 'install_timer() { :; }; install cert "" 0 0'
+    # Simulate port publication failure after successful cert issuance.
+    printf '%s\n' 'bind test-only-private-value:8443: address already in use' >"$CASE/panel-start-error"
+    expect_fail harness 'install panel "" 0 0'
+    grep -q '端口已被占用' "$CASE/error" || fail 'missing panel start diagnosis'
+    if grep -q 'test-only-private-value' "$CASE/error"; then fail 'raw Docker error exposed'; fi
+    [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == cert ]] || fail 'failed panel run advanced stage'
+    echo 'test-only-private-value' >"$CASE/panel-start-error"
+    expect_fail harness 'install panel "" 0 0'
+    grep -q '启动 S-UI 容器失败（退出码 1）' "$CASE/error" || fail 'missing fallback diagnosis'
+    if grep -q 'test-only-private-value' "$CASE/error"; then fail 'raw Docker error exposed'; fi
+    rm "$CASE/panel-start-error"
     printf 200 >"$CASE/http-code"
     harness 'install panel "" 0 0'
     rm "$CASE/http-code"

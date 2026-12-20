@@ -9,6 +9,11 @@ case "$tool" in
             case "$1" in
                 ps) printf 'one\ntwo\n';;
                 config) [[ ! -e $CASE/fail-config ]] || exit 1;;
+                up)
+                    if [[ ${!#} == s-ui && -f $CASE/panel-start-error ]]; then
+                        cat "$CASE/panel-start-error" >&2
+                        exit 1
+                    fi;;
                 restart) [[ ! -e $CASE/fail-restart ]] || exit 1;;
                 stop) [[ ! -e $CASE/fail-stop ]] || exit 1;;
                 *) :;;

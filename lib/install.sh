@@ -194,8 +194,8 @@ install() {
     local phase=$1 auth=$2 initialized=$3 trusted=$4 current
     if [[ $phase == prepare ]]; then prepare; return; fi
     managed
-    preflight
-    network_check 1
+    RUN_CONTEXT="安装阶段 $phase Docker 前置检查" preflight
+    RUN_CONTEXT="安装阶段 $phase Docker 网络检查" network_check 1
     current=$(state | jq -r '.phase')
     case "$phase" in
         web)
@@ -208,9 +208,9 @@ install() {
             cert_issue;;
         panel)
             [[ $current == cert || $current == panel ]] || die '启动面板前必须完成代理证书'
-            validate_pair "$ROOT/cert/current"
-            compose up -d --no-deps s-ui >/dev/null
-            require_running
+            RUN_CONTEXT='验证现有代理证书' validate_pair "$ROOT/cert/current"
+            RUN_CONTEXT='启动 S-UI 容器' compose up -d --no-deps s-ui >/dev/null
+            RUN_CONTEXT='查询 S-UI 和 Caddy 容器状态' require_running
             # Poll through separate Bash so failed probes cannot disable errexit.
             local attempt ok=0
             for attempt in {1..12}; do
