@@ -19,7 +19,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y jq openssl shellcheck
       - name: Static checks
         run: |
-          shellcheck -x proxypilot install.sh bootstrap.sh lib/*.sh scripts/*.sh tests/*.sh tests/helpers/fake-tool tests/helpers/bootstrap-tool
+          shellcheck -x setup.sh proxypilot install.sh bootstrap.sh lib/*.sh scripts/*.sh tests/*.sh tests/helpers/fake-tool tests/helpers/bootstrap-tool
           bash -n proxypilot install.sh bootstrap.sh lib/*.sh scripts/*.sh tests/*.sh tests/helpers/fake-tool tests/helpers/bootstrap-tool
           git diff --check
       - name: Runtime and fault injection tests

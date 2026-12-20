@@ -43,17 +43,15 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 ## 3. 一条命令开始安装
 
-当前工作区已包含向导。在本机项目根目录执行：
+在 Ubuntu 24.04 的 SSH 交互终端粘贴下面一行。需要 Bash、curl、CA 证书、tar、gzip 和 sha256sum，普通用户需要 sudo。无需 Git、FTP、手动解包或填写版本号。
 
 ```bash
-sudo bash ./install.sh
+(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/yemanman01-dotcom/proxy-pilot/main/setup.sh -o "$f" && bash "$f")
 ```
 
-**新 VPS 下载方式待发布。** 旧版 v0.1.3-dev.1 没有此入口。下方命令供发布单文件安装器后使用，VERSION 需替换为包含该文件的正式标签。无需 FTP、手工解包或编辑 JSON。
+入口 `setup.sh` 会从 GitHub 下载固定提交 `05facd1` 的完整源码，核对 SHA-256 后自动解包并调用 `install.sh`。请保留终端输入，勿使用 `curl | bash`。仅验证下载时，在上面命令的 `bash "$f"` 后追加 `--check`。如遇网络错误，检查能否访问 `raw.githubusercontent.com` 和 `codeload.github.com`。校验失败时请停止，不要跳过校验。
 
-```bash
-f=$(mktemp) && curl -qfsSL --proto '=https' --proto-redir '=https' https://github.com/yemanman01-dotcom/proxy-pilot/releases/download/VERSION/install.sh -o "$f" && sudo bash "$f"
-```
+已有完整仓库的开发者可以在项目根目录直接运行 `sudo bash ./install.sh`。仓库中的 `install.sh` 依赖同目录模块，不能单独下载运行。旧版 Release 没有交互向导。
 
 向导会先准备 Docker 和 acme.sh，再询问 IP、域名、邮箱、端口和镜像版本。确认规划后检查 DNS、端口与 Docker 网络，拉取镜像，启动 Caddy 并检查两个 HTTPS 入口的临时 503，签发代理证书，再启动 S-UI。不会修改 SSH 或主机防火墙。
 
