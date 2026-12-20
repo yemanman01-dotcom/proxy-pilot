@@ -153,6 +153,35 @@ retry_plan() (
     if [[ -d $base/cli ]]; then mv -- "$base/cli" "$archive/cli"; fi
     if [[ $choice == 2 ]]; then mv -- "$profile" "$archive/plan.json"; fi
 )
+installed_phase() {
+    local plan_file=$1 config=$root/deployment.json marker=$root/state/install.json
+    local phase exe
+    [[ $(stat -c '%u:%a' "$root") == "$EUID:700" && ! -L $root/state && ! -L $marker &&
+        -f $config && ! -L $config && -f $root/compose.yaml && ! -L $root/compose.yaml &&
+        ! -L $root/runtime && ! -L $root/runtime/proxypilot ]] || stop '运行目录归属、权限或部署文件不符'
+    jq -e --arg dir "$root" '
+        .project=="proxypilot" and .host.install_dir==$dir and
+        .ports.proxy_tcp==8443 and .ports.proxy_range==null
+    ' "$config" >/dev/null 2>&1 || stop '现存部署配置与 8443/TCP 单端口方案不兼容，可用卸载脚本归档后重装'
+    if [[ -f $plan_file ]]; then
+        jq -es 'length==2 and (.[0]|del(.images))==(.[1]|del(.images))' "$plan_file" "$config" >/dev/null 2>&1 ||
+            stop '部署配置与已有规划不符，请人工检查'
+    else
+        printf '安装规划缺失，正在只读核对纳管状态和 Compose 配置。\n' >&2
+    fi
+    bash "$src/lib/check.sh" "$config" managed >/dev/null 2>&1 ||
+        stop '无法核对 ProxyPilot 纳管状态与 Compose 配置，保留现场'
+    phase=$(jq -er '.phase | select(.=="prepared" or .=="web" or .=="cert" or .=="panel" or .=="publish")' "$marker" 2>/dev/null) ||
+        stop '现存部署的阶段记录无效'
+    exe=$(jq -er '.acme.executable' "$config")
+    if [[ ! -x $exe ]]; then
+        if [[ $phase != publish ]]; then
+            stop '现存部署缺少记录中的 acme.sh，无法保证签发或续期。可用卸载脚本归档，再从头安装'
+        fi
+        printf '注意：已发布部署缺少记录中的 acme.sh，续期需要修复。\n' >&2
+    fi
+    printf '%s\n' "$phase"
+}
 wizard() {
     local base=/opt/proxypilot-setup root=/opt/s-ui cli profile phase
     cli=$base/cli/proxypilot
@@ -167,14 +196,10 @@ wizard() {
     fi
     if [[ -e $root || -L $root ]]; then
         [[ -d $root && ! -L $root && ! -L $base ]] || stop '已有部署目录，未确认归属，保持只读'
-        if [[ -f $root/state/install.json ]]; then
-            if [[ ! -f $profile ]] || ! single_port_plan; then stop '已有部署缺少兼容的单端口规划，请先检查旧部署；未修改'; fi
-            [[ $(stat -c '%u:%a' "$root") == 0:700 && ! -L $root/runtime && ! -L $root/runtime/proxypilot ]] || stop '运行目录权限或路径不符'
-            jq -e '.owner=="proxypilot" and .project=="proxypilot"' "$root/state/install.json" >/dev/null || stop '部署归属不符'
-            jq -es 'length==2 and .[0]==.[1]' "$profile" "$root/deployment.json" >/dev/null || stop '已有部署配置不同，请人工检查'
-        fi
     fi
-    if [[ ! -f $root/state/install.json ]]; then
+    if [[ -f $root/state/install.json ]]; then
+        phase=$(installed_phase "$profile")
+    else
         retry_plan
         PROXYPILOT_WIZARD=1 bash "$src/bootstrap.sh" --prefix "$base"
         if [[ -f $profile ]]; then
@@ -184,10 +209,10 @@ wizard() {
             plan
         fi
         stage prepare
+        phase=prepared
     fi
     cli=$root/runtime/proxypilot
     profile=$root/deployment.json
-    phase=$(jq -er '.phase' "$root/state/install.json")
     case "$phase" in
         prepared) stage web ;&
         web) certificate_setup ;&

@@ -77,9 +77,11 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 向导使用 `/opt/proxypilot-setup` 保存工具和安装规划，与旧版 `/opt/proxypilot` 分开。运行部署位于 `/opt/s-ui`。仅对配置一致的向导部署按已完成阶段继续，未纳管目录或配置冲突时停止。保留现场，勿删除数据库或证书。手工操作见[分阶段安装](docs/manual-install.md)。
 
+如果工具目录或安装规划已缺失，向导会依据部署目录中的纳管状态、配置和 Compose 文件只读检查。旧部署缺少记录中的 acme.sh 时，未发布的安装可以先卸载归档再重装。
+
 ### 卸载并从头安装
 
-在 VPS 的交互式 SSH 终端执行下方命令，并输入 `uninstall` 确认。脚本只处理默认向导创建的部署。
+在 VPS 的交互式 SSH 终端执行下方命令，并输入 `uninstall` 确认。脚本只处理默认项目路径下的纳管部署。原向导目录缺失时，脚本会核对现有部署记录、Compose 布局及 Docker 资源归属后才允许归档。
 
 ```bash
 (f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/yemanman01-dotcom/proxy-pilot/main/uninstall.sh -o "$f" && bash "$f")

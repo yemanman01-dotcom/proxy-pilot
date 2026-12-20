@@ -63,6 +63,7 @@ test_uninstall() {
     printf '%s\n' '{"owner":"proxypilot","project":"proxypilot","phase":"cert"}' >"$root/state/install.json"
     cp "$CASE/config.json" "$base/plan.json"
     cp "$CASE/config.json" "$root/deployment.json"
+    harness 'render_compose' >"$root/compose.yaml"
     echo 'synthetic retained database' >"$root/data"
     printf '%s\n' '[Unit]' 'Description=ProxyPilot renewal timer' >"$units/proxypilot-acme-renew.timer"
     # Uninstall checks that docker exists before calling the timeout substitute.
@@ -104,6 +105,33 @@ test_uninstall() {
     grep -Fxq 'docker rm container-one' "$CASE/uninstall-actions"
     grep -Fxq 'docker network rm network-one' "$CASE/uninstall-actions"
     (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") </dev/null
+    # Restore only the deployment tree to simulate a removed setup directory.
+    mv -- "$archive/deployment" "$root"
+    printf '%s\n' '{}' >"$root/compose.yaml"
+    : >"$CASE/uninstall-actions"
+    if (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") <<<uninstall; then fail 'unexpected Compose accepted with missing plan'; fi
+    [[ ! -s $CASE/uninstall-actions && -f $root/data ]] || fail 'uninstall touched unverified deployment'
+    harness 'render_compose' >"$root/compose.yaml"
+    (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") <<<uninstall
+    [[ ! -e $root && ! -e $base ]] || fail 'orphaned installation left active paths'
+    grep -xq 'synthetic retained database' "$CASE"/proxypilot-archive.*/deployment/data
+}
+test_orphaned_install() {
+    # shellcheck source=install.sh
+    source "$REPO/install.sh"
+    local root=$CASE/deploy base=$CASE/missing-setup src=$REPO
+    jq --arg exe "$CASE/bin/acme.sh" '.acme.executable=$exe' "$CASE/config.json" >"$CASE/new"
+    mv -- "$CASE/new" "$CASE/config.json"
+    managed_fixture
+    harness 'mark cert'
+    [[ $(installed_phase "$base/plan.json") == cert ]] || fail 'could not identify existing installation'
+    [[ ! -e $base ]] || fail 'read-only recovery recreated setup directory'
+    unlink "$CASE/bin/acme.sh"
+    if (installed_phase "$base/plan.json"); then fail 'resumed without recorded ACME executable'; fi
+    harness 'mark publish'
+    [[ $(installed_phase "$base/plan.json") == publish ]] || fail 'could not inspect published install'
+    printf '%s\n' '{}' >"$root/compose.yaml"
+    if (installed_phase "$base/plan.json"); then fail 'accepted mismatched Compose'; fi
 }
 test_retry() {
     # shellcheck source=install.sh
@@ -444,7 +472,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings uninstall retry token_guide wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings uninstall orphaned_install retry token_guide wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

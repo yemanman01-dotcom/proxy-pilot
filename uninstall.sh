@@ -23,7 +23,6 @@ uninstall_check_layout() {
     fi
     if [[ -e $deploy_dir || -L $deploy_dir ]]; then
         uninstall_owned_directory "$deploy_dir"
-        [[ -d $setup_dir ]] || uninstall_error '找不到向导工具目录，无法确认部署归属'
         local lock_file=$deploy_dir/.proxypilot.lock
         if [[ -e $lock_file || -L $lock_file ]]; then
             [[ -f $lock_file && ! -L $lock_file ]] || uninstall_error '部署锁路径异常'
@@ -31,22 +30,43 @@ uninstall_check_layout() {
             flock -n 9 || uninstall_error '还有安装、续期或维护任务在运行'
         fi
         local config=$deploy_dir/deployment.json plan=$setup_dir/plan.json mark=$deploy_dir/state/install.json
-        if [[ -e $config || -L $config ]]; then
-            [[ -f $config && ! -L $config && -f $plan && ! -L $plan ]] ||
-                uninstall_error '无法确认部署配置归属'
-            jq -es --arg root "$deploy_dir" '
-                length==2 and (.[0]|del(.images))==(.[1]|del(.images)) and
-                .[0].project=="proxypilot" and .[0].host.install_dir==$root
-            ' "$config" "$plan" >/dev/null 2>&1 || uninstall_error '配置和安装规划不符，保留现场'
-        else
-            [[ -z $(find "$deploy_dir" -mindepth 1 -maxdepth 1 ! -name .proxypilot.lock -print -quit) ]] ||
-                uninstall_error '部署目录缺少配置且已有文件，请先核实归属'
-        fi
+        local managed_record=0
         if [[ -e $mark || -L $mark ]]; then
-            if [[ ! -f $mark || -L $mark ]] ||
-                ! jq -e '.owner=="proxypilot" and .project=="proxypilot"' "$mark" >/dev/null 2>&1; then
+            if [[ -L $deploy_dir/state || ! -f $mark || -L $mark ]] ||
+                ! jq -e '.owner=="proxypilot" and .project=="proxypilot" and
+                    (.phase | IN("prepared","web","cert","panel","publish"))' "$mark" >/dev/null 2>&1; then
                 uninstall_error '部署阶段记录归属不符'
             fi
+            managed_record=1
+        fi
+        if [[ -e $config || -L $config ]]; then
+            [[ -f $config && ! -L $config ]] || uninstall_error '无法确认部署配置归属'
+            jq -e --arg root "$deploy_dir" '
+                .schema_version==1 and .project=="proxypilot" and .host.install_dir==$root
+            ' "$config" >/dev/null 2>&1 || uninstall_error '部署配置归属不符'
+            if [[ -e $plan || -L $plan ]]; then
+                [[ -f $plan && ! -L $plan ]] || uninstall_error '安装规划路径异常'
+                jq -es 'length==2 and (.[0]|del(.images))==(.[1]|del(.images))' "$config" "$plan" >/dev/null 2>&1 ||
+                    uninstall_error '配置和安装规划不符，保留现场'
+            else
+                # Recheck the persisted Compose layout when the separate setup tree was removed.
+                local compose_file=$deploy_dir/compose.yaml
+                [[ $managed_record == 1 && -f $compose_file && ! -L $compose_file ]] ||
+                    uninstall_error '安装规划缺失，且无法核对纳管阶段或 Compose 文件'
+                jq -es 'length==2 and (.[0] as $config | .[1].services as $services |
+                    ($services | keys)==["caddy","s-ui"] and
+                    $services.caddy.image==$config.images.caddy and $services["s-ui"].image==$config.images.sui and
+                    ($services["s-ui"].volumes | index("./db:/app/db"))!=null and
+                    ($services.caddy.volumes | index("./caddy/conf:/etc/caddy:ro"))!=null)
+                ' "$config" "$compose_file" >/dev/null 2>&1 ||
+                    uninstall_error '安装规划缺失，且 Compose 文件与纳管布局不符'
+                printf '安装规划缺失，已核对部署记录与 Compose 布局。\n'
+            fi
+        else
+            local entries
+            entries=$(find "$deploy_dir" -mindepth 1 -maxdepth 1 ! -name .proxypilot.lock -print -quit) ||
+                uninstall_error '无法检查部署目录内容'
+            [[ -d $setup_dir && -z $entries ]] || uninstall_error '部署目录缺少配置，无法核实归属'
         fi
     fi
 }
