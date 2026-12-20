@@ -60,11 +60,15 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 
 已有部署保留原来的证书和续期方式。若旧版只保存了规划、尚未生成部署文件，可在重跑时选 `2` 重新规划，以使用 HTTP-01。
 
-## 4. 管理员初始化与发布
+## 4. 在浏览器完成 S-UI 初始化
 
-按向导打印的 SSH 命令在自己的电脑上建立隧道，替换 USER。通过回环地址访问面板。首次用户名可尝试 `admin`，初始凭据以所选 S-UI 版本为准。立即更改默认用户名和密码，重新登录，将 Trusted Proxies 仅设为向导显示的 Caddy 内部地址。代理入站与客户端统一使用 TCP 8443。使用 `/app/cert/current/fullchain.pem` 和 `/app/cert/current/key.pem`。
+安装最后一步设置独立的 Caddy 账号。安装器确认公网 HTTPS 入口要求 Caddy 认证后，会打印 S-UI 登录链接。在自己电脑的浏览器打开链接：
 
-返回向导确认后，设置独立的 Caddy 账户。粘贴密码后按回车，输入时终端不会显示字符。中断后可重跑安装命令，从面板发布继续。发布后先通过 Caddy 认证，再登录 S-UI。向导不自动创建 S-UI 用户或订阅，不展示管理员密码。继续执行第 6 节验收。
+1. 用刚设置的 Caddy 账号通过浏览器认证。使用独立的强密码保护这个入口。
+2. 登录 S-UI。初始管理员凭据以所选版本为准。立即更改 `admin` 密码，再用新密码重新登录。
+3. 将 Trusted Proxies 设为向导打印的 Caddy 内部地址。代理入站及客户端统一使用 TCP 8443。代理入站的证书路径为 `/app/cert/current/fullchain.pem`，私钥路径为 `/app/cert/current/key.pem`。
+
+浏览器操作完成后执行第 6 节的实际代理验收。安装过程无需配置 SSH 隧道，也不会代填管理员密码或替你确认已经改密。
 
 ## 5. 中断与恢复
 
@@ -77,6 +81,16 @@ Docker 发布端口的流量可能绕过 UFW 的普通入站规则，参见 [Doc
 看到 `PASS 安装阶段：cert` 后若仍然退出，代理证书已签发。重跑会从面板阶段继续，无需准备第二份 Token。若面板仍未启动，请保留新的 `FAIL` 提示，安装器会标出失败环节。
 
 向导使用 `/opt/proxypilot-setup` 保存工具、安装规划和 Caddy 凭据哈希，与旧版 `/opt/proxypilot` 分开。运行部署位于 `/opt/s-ui`。仅对配置一致的向导部署按已完成阶段继续，未纳管目录或配置冲突时停止。保留现场，勿删除数据库或证书。手工操作见[分阶段安装](docs/manual-install.md)。
+
+### 卸载并从头安装
+
+在 VPS 的交互式 SSH 终端执行下方命令，并输入 `uninstall` 确认。脚本只处理默认向导创建的部署。
+
+```bash
+(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -qfsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/yemanman01-dotcom/proxy-pilot/main/uninstall.sh -o "$f" && bash "$f")
+```
+
+它会停止 ProxyPilot 的续期任务，移除项目容器和网络，并将工具、部署配置、数据库、证书和凭据移到仅 root 可读的 `/opt/proxypilot-archive.*`。保留 Docker、镜像、SSH 和主机防火墙。看到卸载成功后，重跑第 3 节的安装命令即可从 DNS 和镜像选择开始。重复申请公网证书可能触发 Let’s Encrypt 签发限额。
 
 ## 6. 验收实际代理
 

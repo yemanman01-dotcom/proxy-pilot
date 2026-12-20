@@ -127,14 +127,15 @@ ProxyPilot — Bash 分阶段部署及运维（目标 Ubuntu 主机执行）
 用法：proxypilot --config FILE COMMAND [OPTIONS]
 命令：validate | doctor | status | backup | cert-deploy
       install --phase prepare|web|cert|panel|publish
-              [--auth-file FILE --panel-initialized --trusted-proxy-confirmed]
+              [--auth-file FILE --browser-setup]
+              [--panel-initialized --trusted-proxy-confirmed]
       accept --credentials-file FILE
       upgrade --component sui|caddy --image REPOSITORY@sha256:DIGEST
       rollback --backup DIRECTORY
 EOF
 }
 main() {
-    local input='' command='' phase='' auth='' initialized=0 trusted=0 credentials='' component='' image='' saved=''
+    local input='' command='' phase='' auth='' initialized=0 trusted=0 browser_setup=0 credentials='' component='' image='' saved=''
     if [[ $# == 0 || ${1:-} == --help || ${1:-} == -h ]]; then usage; return; fi
     [[ $# -ge 3 && $1 == --config ]] || die '先指定 --config FILE；使用 --help 查看用法'
     input=$2; command=$3; shift 3
@@ -148,6 +149,7 @@ main() {
                     accept:--credentials-file) credentials=$2;; upgrade:--component) component=$2;;
                     upgrade:--image) image=$2;; rollback:--backup) saved=$2;; *) die '该命令不支持此选项';;
                 esac; shift 2;;
+            --browser-setup) [[ $command == install ]] || die '选项不适用'; browser_setup=1; shift;;
             --panel-initialized) [[ $command == install ]] || die '选项不适用'; initialized=1; shift;;
             --trusted-proxy-confirmed) [[ $command == install ]] || die '选项不适用'; trusted=1; shift;;
             *) die '未知选项；使用 --help 查看用法';;
@@ -158,7 +160,10 @@ main() {
     need timeout
     if [[ $command == doctor || $command == status ]]; then FAIL_REPORTED=1; doctor; return; fi
     case "$command" in
-        install) case "$phase" in prepare|web|cert|panel|publish) ;; *) die '必须指定有效 --phase';; esac;;
+        install)
+            case "$phase" in prepare|web|cert|panel|publish) ;; *) die '必须指定有效 --phase';; esac
+            [[ $browser_setup == 0 || ( $phase == publish && $initialized == 0 && $trusted == 0 ) ]] ||
+                die '浏览器初始化选项仅用于 publish，不能与人工确认并用';;
         accept) [[ -n $credentials ]] || die '需要 --credentials-file';;
         upgrade)
             case "$component" in sui|caddy) ;; *) die '需要有效 --component';; esac
@@ -167,7 +172,7 @@ main() {
     esac
     lock
     case "$command" in
-        install) install "$phase" "$auth" "$initialized" "$trusted"; printf 'PASS 安装阶段：%s\n' "$phase";;
+        install) install "$phase" "$auth" "$initialized" "$trusted" "$browser_setup"; printf 'PASS 安装阶段：%s\n' "$phase";;
         cert-deploy) cert_deploy; printf 'PASS 证书校验与发布\n';;
         accept) accept "$credentials"; printf 'PASS HTTP/TLS/所提供客户端代理探测；入站映射及 S-UI 登录需人工核验\n';;
         backup) backup; printf 'PASS 备份：%s\n' "$BACKUP_ID";;

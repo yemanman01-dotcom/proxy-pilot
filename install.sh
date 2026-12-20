@@ -35,7 +35,7 @@ plan() {
     sub=$(ask "订阅域名 [sub.$zone]：" "sub.$zone")
     proxy=$(ask "代理域名 [proxy.$zone]：" "proxy.$zone")
     email=$(ask '证书联系邮箱：')
-    ssh=$(ask '当前 SSH 端口 [22]（仅用于隧道提示）：' 22)
+    ssh=$(ask '当前 SSH 端口 [22]（用于防火墙规划）：' 22)
     loop=$(ask '面板本机回环端口 [2095]：' 2095)
     for value in "$ssh" "$loop"; do
         [[ $value =~ ^[1-9][0-9]{0,4}$ && $value -le 65535 ]] || stop '端口格式无效'
@@ -121,27 +121,24 @@ save_caddy_auth() (
         stop 'Caddy 返回的哈希格式不符合配置要求，未保存凭据'
     ln "$pending" "$auth"
 )
-panel_setup() {
-    local loop auth user
-    loop=$(field '.ports.panel_loopback')
-    cat <<EOF
-请在自己的电脑另开 SSH 终端，将 USER 换成登录用户名：
-ssh -N -p $(field '.host.ssh_port') -L $loop:127.0.0.1:$loop USER@$(field '.host.public_ipv4')
-浏览器打开 http://127.0.0.1:$loop/app/
-登录 S-UI 管理员账户（首次尝试 admin，以所选版本初始化说明为准）。
-更换默认用户名和密码，重新登录。Trusted Proxies 只填 $(field '.network.caddy_ip')。
-设置容器内 TCP 8443 的 TLS 入站，客户端统一使用公网 TCP 8443。
-证书 /app/cert/current/fullchain.pem，私钥 /app/cert/current/key.pem。
-EOF
-    confirm '已更换 S-UI 管理员凭据、验证登录并设置可信代理？'
-    auth=$base/caddy-auth.json
+print_panel_login() {
+    printf '\n在本地浏览器打开 https://%s%s\n' "$(field '.domains.panel')" "$(field '.panel_path')"
+    printf '%s\n' '先用独立的 Caddy 账号通过浏览器认证，再登录 S-UI。' \
+        '首次登录使用所选 S-UI 版本的初始管理员凭据。立即修改 admin 密码，再用新密码重新登录。'
+    printf '将 S-UI 的 Trusted Proxies 设为 %s。\n' "$(field '.network.caddy_ip')"
+    printf '%s\n' '代理入站统一使用 TCP 8443。证书 /app/cert/current/fullchain.pem，私钥 /app/cert/current/key.pem。' \
+        '完成浏览器初始化和客户端配置后，按 README 验收实际代理。'
+}
+publish_panel() {
+    local auth=$base/caddy-auth.json user
     if [[ ! -e $auth ]]; then
+        printf '%s\n' '先设置独立的 Caddy 账号保护公网登录页。请使用与 S-UI 不同的密码。'
         user=$(ask '独立的 Caddy 管理入口用户名：')
         [[ $user =~ ^[A-Za-z0-9_-]{1,64}$ ]] || stop '用户名格式无效'
         save_caddy_auth "$user" "$auth"
     fi
     printf '正在验证并发布 Caddy 管理入口…\n'
-    stage publish --auth-file "$auth" --panel-initialized --trusted-proxy-confirmed
+    "$src/proxypilot" --config "$profile" install --phase publish --auth-file "$auth" --browser-setup
 }
 single_port_plan() {
     jq -e '.ports.proxy_tcp == 8443 and .ports.proxy_range == null' "$profile" >/dev/null
@@ -216,8 +213,8 @@ wizard() {
         prepared) stage web ;&
         web) certificate_setup ;&
         cert) panel_stage ;&
-        panel) panel_setup ;&
-        publish) printf '管理入口 https://%s/app/，先用 Caddy 用户，再用已修改的 S-UI 管理员账户。请完成独立客户端验收，见 README。\n' "$(field '.domains.panel')" ;;
+        panel) publish_panel ;&
+        publish) print_panel_login ;;
         *) stop '未知部署阶段' ;;
     esac
 }

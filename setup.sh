@@ -17,7 +17,7 @@ curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-t
 (cd "$work" && printf '%s  source.tar.gz\n' "$archive_sha256" | sha256sum -c -)
 tar -xzf "$work/source.tar.gz" -C "$work" --no-same-owner
 src=$work/proxy-pilot-$revision
-for file in install.sh bootstrap.sh proxypilot lib/{core,install,verification,maintenance,certificates,check}.sh lib/config.jq config/deployment.example.yaml; do
+for file in install.sh uninstall.sh bootstrap.sh proxypilot lib/{core,install,verification,maintenance,certificates,check}.sh lib/config.jq config/deployment.example.yaml; do
     [[ -s $src/$file && ! -L $src/$file ]] || { echo "安装文件缺失：$file" >&2; exit 1; }
     case "$file" in *.sh|proxypilot) bash -n "$src/$file" ;; esac
 done

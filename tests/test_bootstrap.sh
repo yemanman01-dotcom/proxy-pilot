@@ -34,6 +34,7 @@ test_package() {
     (cd "$CASE/package" && sha256sum -c proxypilot.tar.gz.sha256)
     tar -tzf "$CASE/package/proxypilot.tar.gz" >"$CASE/entries"
     grep -qx proxy-pilot/install.sh "$CASE/entries"
+    grep -qx proxy-pilot/uninstall.sh "$CASE/entries"
     grep -qx proxy-pilot/bootstrap.sh "$CASE/entries"
     grep -qx proxy-pilot/lib/core.sh "$CASE/entries"
     if grep -Eq '(\.py$|/db/|/backups/|/secrets/|/tests/|/deployment.json$)' "$CASE/entries"; then fail 'unexpected packaged content'; fi

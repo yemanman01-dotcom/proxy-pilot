@@ -54,6 +54,57 @@ test_config() {
     expect_fail bash "$REPO/proxypilot" --config "$CASE/config.json" backup --image invalid
     [[ ! -e $CASE/deploy/.proxypilot.lock ]] || fail 'invalid command created a lock'
 }
+test_uninstall() {
+    # shellcheck source=uninstall.sh
+    source "$REPO/uninstall.sh"
+    local root=$CASE/deploy base=$CASE/setup units=$CASE/units lock_path=$CASE/setup.lock
+    mkdir "$base" "$units" "$root/state"
+    printf '%s\n' proxypilot-bootstrap-v1 >"$base/.proxypilot-bootstrap"
+    printf '%s\n' '{"owner":"proxypilot","project":"proxypilot","phase":"cert"}' >"$root/state/install.json"
+    cp "$CASE/config.json" "$base/plan.json"
+    cp "$CASE/config.json" "$root/deployment.json"
+    echo 'synthetic retained database' >"$root/data"
+    printf '%s\n' '[Unit]' 'Description=ProxyPilot renewal timer' >"$units/proxypilot-acme-renew.timer"
+    # Uninstall checks that docker exists before calling the timeout substitute.
+    # shellcheck disable=SC2317
+    docker() { :; }
+    timeout() {
+        shift
+        case "$1 $2" in
+            'docker ps') printf 'container-one\n';;
+            'docker inspect')
+                local working_dir=$root
+                if [[ -f $CASE/foreign ]]; then working_dir=$CASE/foreign-project; fi
+                jq -n --arg dir "$working_dir" '[{Config:{Labels:{
+                    "com.docker.compose.project.working_dir":$dir,
+                    "com.docker.compose.project.config_files":($dir+"/compose.yaml"),
+                    "com.docker.compose.service":"s-ui"}}}]';;
+            'docker network')
+                case "$3" in
+                    ls) printf 'network-one proxypilot_backend\n';;
+                    inspect) printf '%s\n' '[{"Labels":{"com.docker.compose.project":"proxypilot","com.docker.compose.network":"backend"},"Containers":{"container-one":{}}}]';;
+                    rm) echo "$*" >>"$CASE/uninstall-actions";;
+                esac;;
+            'docker stop'|'docker rm'|'systemctl disable'|'systemctl daemon-reload') echo "$*" >>"$CASE/uninstall-actions";;
+            *) return 99;;
+        esac
+    }
+    (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") <<<""
+    [[ ! -e $CASE/uninstall-actions ]] || fail 'cancelled uninstall performed mutations'
+    touch "$CASE/foreign"
+    if (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") <<<uninstall; then fail 'foreign resources accepted'; fi
+    [[ -f $root/data && ! -e $CASE/uninstall-actions ]] || fail 'foreign check altered resources'
+    rm "$CASE/foreign"
+    (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") <<<uninstall
+    [[ ! -e $root && ! -e $base && ! -e $units/proxypilot-acme-renew.timer ]] || fail 'uninstall left active state'
+    local archive
+    archive=$(find "$CASE" -maxdepth 1 -type d -name 'proxypilot-archive.*')
+    grep -qx 'synthetic retained database' "$archive/deployment/data"
+    [[ -f $archive/setup/plan.json && -f $archive/proxypilot-acme-renew.timer ]] || fail 'missing archived plan or timer'
+    grep -Fxq 'docker rm container-one' "$CASE/uninstall-actions"
+    grep -Fxq 'docker network rm network-one' "$CASE/uninstall-actions"
+    (uninstall_wizard "$base" "$root" "$units" "$CASE" "$lock_path") </dev/null
+}
 test_retry() {
     # shellcheck source=install.sh
     source "$REPO/install.sh"
@@ -250,7 +301,9 @@ test_install_stages() {
     harness 'install panel "" 0 0'
     rm "$CASE/panel-redirect"
     jq -n --arg hash "\$2b\$12\$$(printf '%053d' 0)" '{username:"operator",hash:$hash}' >"$CASE/auth"
-    harness 'install publish "$CASE/auth" 1 1'
+    expect_fail harness 'install publish "" 0 0 1'
+    harness 'install publish "$CASE/auth" 0 0 1'
+    jq -e '.source=="browser-setup-pending" and (.default_credentials_changed|not) and (.trusted_proxy_exact|not)' "$CASE/deploy/state/panel-confirmation.json" >/dev/null
     [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'phases incomplete'
     [[ -e $CASE/deploy/caddy/conf/Caddyfile.previous ]] || fail 'previous Caddy config missing'
     ! grep -q 'restart s-ui' "$CASE/calls" || fail 'initial issuance restarted S-UI'
@@ -414,7 +467,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings retry token_guide caddy_auth wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings uninstall retry token_guide caddy_auth wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

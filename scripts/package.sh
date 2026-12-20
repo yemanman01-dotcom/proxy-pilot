@@ -9,7 +9,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 mkdir "$WORK/proxy-pilot"
 # Explicit allowlist: never package the working tree, credentials or deployment data.
-files=(proxypilot install.sh bootstrap.sh README.md config/deployment.example.yaml docs/bootstrap.md docs/manual-install.md
+files=(proxypilot install.sh uninstall.sh bootstrap.sh README.md config/deployment.example.yaml docs/bootstrap.md docs/manual-install.md
     lib/core.sh lib/install.sh lib/certificates.sh lib/verification.sh lib/maintenance.sh lib/check.sh lib/config.jq)
 for file in "${files[@]}"; do
     [[ -f $REPO/$file && ! -L $REPO/$file ]] || { printf 'FAIL 安装包缺少预期源码\n' >&2; exit 1; }

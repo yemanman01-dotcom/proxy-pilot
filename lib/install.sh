@@ -232,7 +232,7 @@ wait_web() {
     die '等待 Web TLS 超时；保留现场，可重试原阶段'
 }
 install() {
-    local phase=$1 auth=$2 initialized=$3 trusted=$4 current
+    local phase=$1 auth=$2 initialized=$3 trusted=$4 browser_setup=${5:-0} current
     if [[ $phase == prepare ]]; then prepare; return; fi
     managed
     RUN_CONTEXT="安装阶段 $phase Docker 前置检查" preflight
@@ -261,7 +261,9 @@ install() {
             done;;
         publish)
             [[ $current == panel || $current == publish ]] || die '发布前必须完成面板阶段'
-            [[ $initialized == 1 && $trusted == 1 && -n $auth ]] || die '需要面板初始化及 Trusted Proxies 确认和 --auth-file'
+            [[ -n $auth ]] || die '发布前必须通过 --auth-file 设置独立的 Caddy 凭据'
+            [[ $browser_setup == 1 || ( $initialized == 1 && $trusted == 1 ) ]] ||
+                die '需要 --browser-setup 或既有流程的人工初始化确认'
             caddy_config "$auth" | atomic "$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile.candidate --adapter caddyfile >/dev/null
             if ! cmp -s "$ROOT/caddy/conf/Caddyfile" "$ROOT/caddy/conf/Caddyfile.candidate"; then
@@ -271,7 +273,11 @@ install() {
             atomic "$ROOT/caddy/conf/Caddyfile" <"$ROOT/caddy/conf/Caddyfile.candidate"
             compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
             web_check
-            jq -n '{source:"operator-confirmation",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:true}' | atomic "$ROOT/state/panel-confirmation.json";;
+            if [[ $browser_setup == 1 ]]; then
+                jq -n '{source:"browser-setup-pending",at:(now|floor),default_credentials_changed:false,trusted_proxy_exact:false}'
+            else
+                jq -n '{source:"operator-confirmation",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:true}'
+            fi | atomic "$ROOT/state/panel-confirmation.json";;
     esac
     mark "$phase"
 }
