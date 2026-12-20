@@ -83,6 +83,41 @@ test_retry() {
     retry_plan <<<2
     [[ ! -e $profile ]] || fail 'compatible plan not reset'
 }
+# Intentionally test the credential scope of the certificate subshell.
+# shellcheck disable=SC2031
+test_token_guide() {
+    # shellcheck source=install.sh
+    source "$REPO/install.sh"
+    local root=$CASE/deploy profile=$CASE/config.json
+    unset CF_Token
+    systemd-ask-password() {
+        [[ $1 == --timeout=0 && $2 == --echo=no ]] || exit 3
+        echo prompted >>"$CASE/prompts"
+        if [[ -f $CASE/empty ]]; then return 0; fi
+        echo TEST_INPUT_ONLY
+    }
+    stage() {
+        [[ $1 == cert ]] || exit 4
+        if [[ -f $root/cert-stage/fullchain.pem ]]; then
+            [[ ! -v CF_Token ]] || exit 5
+        else
+            [[ $CF_Token == TEST_INPUT_ONLY ]] || exit 6
+        fi
+        echo issued >>"$CASE/stages"
+    }
+    touch "$CASE/empty"
+    expect_fail certificate_setup
+    [[ ! -e $CASE/stages ]] || fail 'issued without input'
+    rm "$CASE/empty"
+    certificate_setup >"$CASE/guide" 2>&1
+    grep -Fq 'Specific zone → example.com' "$CASE/guide"
+    grep -Fq 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=' "$CASE/guide"
+    if grep -q TEST_INPUT_ONLY "$CASE/guide" || [[ -v CF_Token ]]; then fail 'credential escaped scope'; fi
+    mkdir "$root/cert-stage"
+    touch "$root/cert-stage/fullchain.pem"
+    certificate_setup
+    [[ $(wc -l <"$CASE/prompts") -eq 2 && $(wc -l <"$CASE/stages") -eq 2 ]] || fail 'unexpected credential prompt'
+}
 test_wizard() {
     # shellcheck source=install.sh
     source "$REPO/install.sh"
@@ -307,7 +342,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings retry wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings retry token_guide wizard prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"

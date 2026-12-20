@@ -62,6 +62,37 @@ plan() {
 }
 stage() { "$cli" --config "$profile" install --phase "$@"; }
 field() { jq -er "$1" "$profile"; }
+certificate_setup() (
+    # Keep credentials out of the parent shell, arguments and tracing.
+    set +x
+    if [[ -f $root/cert-stage/fullchain.pem ]]; then
+        printf '已找到暂存证书，先验证并继续部署，无需再次粘贴令牌。\n'
+        stage cert
+        return
+    fi
+    local zone
+    zone=$(field '.domains.zone')
+    cat <<EOF
+
+为代理证书授权 Cloudflare（首次签发及后续自动续期）
+1. 在电脑浏览器登录 Cloudflare，再打开下面的链接。已有合适令牌可直接粘贴。
+https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%5D&accountId=%2A&zoneId=all&name=ProxyPilot
+2. 重要：把「区域资源 / Zone Resources」从所有区域改成
+   包括 / Include → 特定区域 / Specific zone → $zone
+   只保留 DNS 编辑（DNS Edit）和区域读取（Zone Read）两项权限。
+   如果没有预填，请选择「创建自定义令牌」，按上述两项权限填写。
+3. 点「继续以显示摘要」，确认只有 $zone，再点「创建令牌」并复制。
+   只粘贴令牌本身，不要粘贴命令、账户密码或 Global API Key。
+   终端不会显示字符。粘贴后按回车，留空回车则退出，稍后可重跑。
+EOF
+    CF_Token=$(systemd-ask-password --timeout=0 --echo=no '在此粘贴 Cloudflare 令牌：') ||
+        stop '输入已中断，重新运行安装命令可继续'
+    [[ -n $CF_Token ]] || stop '未输入令牌，已保留进度'
+    export CF_Token
+    if ! stage cert; then
+        stop '证书阶段未完成。请按上方报错检查域名、授权范围和网络，再重跑安装命令。请勿发送令牌。'
+    fi
+)
 panel_setup() {
     local loop auth user pending
     loop=$(field '.ports.panel_loopback')
@@ -159,12 +190,7 @@ wizard() {
     phase=$(jq -er '.phase' "$root/state/install.json")
     case "$phase" in
         prepared) stage web ;&
-        web)
-            (
-                CF_Token=$(systemd-ask-password 'Cloudflare DNS Token（仅用于签发）：')
-                export CF_Token
-                stage cert
-            ) ;&
+        web) certificate_setup ;&
         cert) stage panel ;&
         panel) panel_setup ;&
         publish) printf '管理入口 https://%s/app/，先用 Caddy 用户，再用已修改的 S-UI 管理员账户。请完成独立客户端验收，见 README。\n' "$(field '.domains.panel')" ;;
