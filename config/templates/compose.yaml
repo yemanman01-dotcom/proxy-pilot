@@ -31,7 +31,7 @@ services:
       - "0.0.0.0:80:80/tcp"
       - "0.0.0.0:443:443/tcp"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/conf:/etc/caddy:ro
       - ./caddy/data:/data
       - ./caddy/config:/config
     networks:

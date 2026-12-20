@@ -1,4 +1,5 @@
 import ipaddress
+import json
 import unittest
 from pathlib import Path
 
@@ -8,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ScaffoldTests(unittest.TestCase):
     def test_modules(self):
         for name in ("install", "doctor", "backup", "upgrade", "rollback"):
-            self.assertIn("未实现", (ROOT / "modules" / name / "README.md").read_text())
+            self.assertTrue((ROOT / "modules" / name / "README.md").is_file())
 
     def test_network(self):
         compose = (ROOT / "config/templates/compose.yaml").read_text()
@@ -35,10 +36,11 @@ class ScaffoldTests(unittest.TestCase):
         env = (ROOT / "config/.env.example").read_text()
         self.assertIn("SUI_IMAGE=\n", env)
         self.assertIn("CADDY_IMAGE=\n", env)
-        profile = (ROOT / "config/deployment.example.yaml").read_text()
-        self.assertIn("zone_id: null", profile)
-        self.assertIn("token_env: CF_Token", profile)
-        self.assertIn("zone: example.com", profile)
+        profile = json.loads((ROOT / "config/deployment.example.yaml").read_text())
+        self.assertIsNone(profile["cloudflare"]["zone_id"])
+        self.assertEqual(profile["cloudflare"]["token_env"], "CF_Token")
+        self.assertEqual(profile["domains"]["zone"], "example.com")
+
 
 
 if __name__ == "__main__":

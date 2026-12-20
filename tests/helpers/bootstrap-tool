@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tool=$(basename "$0")
+printf '%s %s\n' "$tool" "$*" >>"$CASE/calls"
+case "$tool" in
+    docker)
+        if [[ ${1:-} == version ]]; then printf '%s\n' "${FAKE_ENGINE:-29.0.0}"
+        else printf 'v2.40.0\n'; fi;;
+    apt-get) [[ ! -e $CASE/fail-apt ]];;
+    apt-cache) printf '%s\n' '  Candidate: 5:29.0.0-1~ubuntu.24.04~noble';;
+    dpkg-query)
+        # Literal dpkg-query format string, not a shell variable.
+        # shellcheck disable=SC2016
+        if [[ $* == *'${Status}'* ]]; then
+            if [[ -e $CASE/conflict-package ]]; then printf 'install ok installed'; else exit 1; fi
+        else printf 'docker-ce=5:29.0.0-1~ubuntu.24.04~noble\n'; fi;;
+    dpkg) printf 'amd64\n';;
+    curl)
+        [[ ! -e $CASE/fail-download ]] || exit 1
+        output=''; url=''
+        while [[ $# -gt 0 ]]; do
+            case "$1" in -o) output=$2; shift 2;; https://*) url=$1; shift;; *) shift;; esac
+        done
+        if [[ $url == *codeload* ]]; then cp "$CASE/acme.tar.gz" "$output"
+        else printf 'test-key\n' >"$output"; fi;;
+    systemctl|nano|dig|ip|ss) :;;
+    *) exit 99;;
+esac

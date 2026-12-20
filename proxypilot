@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Production entry point: Bash and system tools only.
+set +x
+set -Eeuo pipefail
+umask 077
+PILOT_HOME=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+export PILOT_HOME
+# shellcheck source=lib/core.sh
+source "$PILOT_HOME/lib/core.sh"
+main "$@" 2>/dev/null

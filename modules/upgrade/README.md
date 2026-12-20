@@ -1,2 +1,5 @@
-# upgrade（未实现）
-规划：显式组件与目标版本，阅读兼容性和迁移说明，先完成 doctor、备份及校验，保存旧 digest；锁定新 digest 并一次仅升级一个组件，验收服务、TLS、实际代理。失败停止并报告恢复建议；默认不跟踪 latest，不自动清理旧镜像，不隐式升级。
+# upgrade
+
+显式 digest 单组件升级；doctor → 拉取 → 一致性备份 → 修改 → 重建 → Web 探测。迁移失败不自动回滚；保留备份并等待重新 accept。Bash 实现：lib/maintenance.sh。
+
+本地测试通过，真实 Docker/VPS 验收未完成。用法与限制见根目录 README。

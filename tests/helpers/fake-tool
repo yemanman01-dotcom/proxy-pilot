@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tool=$(basename "$0")
+printf '%s %s\n' "$tool" "$*" >>"$CASE/calls"
+case "$tool" in
+    docker)
+        if [[ ${1:-} == compose ]]; then
+            shift 7
+            case "$1" in
+                ps) printf 'one\ntwo\n';;
+                config) [[ ! -e $CASE/fail-config ]] || exit 1;;
+                restart) [[ ! -e $CASE/fail-restart ]] || exit 1;;
+                stop) [[ ! -e $CASE/fail-stop ]] || exit 1;;
+                *) :;;
+            esac
+        elif [[ $1 == network ]]; then
+            if [[ $2 == ls ]]; then
+                [[ $(jq length "$CASE/networks") == 0 ]] || printf 'network\n'
+            else cat "$CASE/networks"; fi
+        elif [[ $1 == inspect ]]; then
+            jq --arg sui "$(jq -r '.images.sui' "$CASE/deploy/deployment.json")" \
+                --arg caddy "$(jq -r '.images.caddy' "$CASE/deploy/deployment.json")" \
+                '[{Config:{Labels:{"com.docker.compose.service":"caddy"},Image:$caddy},Image:"image-id"},
+                  {Config:{Labels:{"com.docker.compose.service":"s-ui"},Image:$sui},Image:"image-id"}]' <<< '{}'
+        elif [[ $1 == image ]]; then printf 'image-id\n'; fi;;
+    systemctl)
+        if [[ $1 == is-active ]]; then
+            if [[ $2 == *.timer ]]; then printf 'active\n'; else printf 'inactive\n'; exit 3; fi
+        fi;;
+    curl)
+        data=$(cat)
+        printf '%s\n' "$data" >"$CASE/curl-input"
+        if [[ -e $CASE/fail-curl ]]; then printf 'DO_NOT_LEAK_PASSWORD' >&2; exit 1; fi
+        if [[ -e $CASE/http-code ]]; then cat "$CASE/http-code"
+        elif [[ $data == *panel.example.com* && $data != *'user = '* ]]; then printf '401'
+        else printf '200'; fi;;
+    openssl)
+        if [[ ${1:-} == s_client ]]; then
+            [[ $* == *-verify_return_error* && $* == *-verify_hostname* ]] || exit 1
+            if [[ -e $CASE/remote-chain ]]; then cat "$CASE/remote-chain"; else cat "$CASE/deploy/cert/current/fullchain.pem"; fi
+        else exec "$REAL_OPENSSL" "$@"; fi;;
+    cp)
+        if [[ -e $CASE/fail-copy ]]; then exit 1; fi
+        exec "$REAL_CP" "$@";;
+    acme.sh)
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --key-file) key=$2; shift 2;;
+                --fullchain-file) chain=$2; shift 2;;
+                --reloadcmd) hook=$2; shift 2;;
+                *) shift;;
+            esac
+        done
+        if [[ -n ${hook:-} ]]; then
+            "$REAL_CP" "$TLS/key.pem" "$key"
+            "$REAL_CP" "$TLS/fullchain.pem" "$chain"
+            bash -c "$hook"
+        fi;;
+    ip) printf '[{"addr_info":[{"scope":"global","local":"192.0.2.10"}]}]\n';;
+    getent) printf '192.0.2.10 STREAM example.com\n';;
+    dig)
+        if [[ ${!#} == A ]]; then printf 'example.com. 60 IN A 192.0.2.10\n'
+        elif [[ -e $CASE/dns-aaaa ]]; then printf 'example.com. 60 IN AAAA 2001:db8::10\n'; fi;;
+    ss) :;;
+    *) exit 99;;
+esac

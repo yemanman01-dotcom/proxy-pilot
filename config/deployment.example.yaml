@@ -1,39 +1,45 @@
-# Example parameters only. A renderer/validator is planned, not implemented.
-schema_version: 1
-host:
-  os: ubuntu-24.04
-  ssh_user: operator
-  ssh_port: 22
-  timezone: America/Los_Angeles
-  install_dir: /opt/s-ui
-domains:
-  zone: example.com
-  panel: panel.example.com
-  subscription: sub.example.com
-  proxy: us.example.com
-cloudflare:
-  zone_id: null # Optional explicit ID; future automatic discovery must verify the zone.
-  token_env: CF_Token # Name of secret variable only, never its value.
-acme:
-  server: letsencrypt
-  keylength: ec-384
-  email: null # Supply at deployment time.
-  proxy_cert_dir: /opt/s-ui/cert/us
-  renewal_timer: sui-acme-renew.timer
-images:
-  sui_candidate: alireza7/s-ui:v1.6.11
-  caddy_candidate: caddy:2
-  sui_digest: null
-  caddy_digest: null
-network:
-  subnet: 172.29.84.0/24
-  gateway: 172.29.84.1
-  caddy_ip: 172.29.84.2
-  sui_ip: 172.29.84.3
-  dynamic_range: 172.29.84.128/25
-ports:
-  panel_loopback: 2095
-  subscription_internal: 2096
-  proxy_tcp: 8443
-  http_tcp: 80
-  https_tcp: 443
+{
+  "schema_version": 1,
+  "project": "proxypilot",
+  "host": {
+    "os": "ubuntu-24.04",
+    "install_dir": "/opt/s-ui"
+  },
+  "domains": {
+    "zone": "example.com",
+    "panel": "panel.example.com",
+    "subscription": "sub.example.com",
+    "proxy": "us.example.com"
+  },
+  "cloudflare": {
+    "zone_id": null,
+    "token_env": "CF_Token"
+  },
+  "acme": {
+    "server": "letsencrypt",
+    "keylength": "ec-384",
+    "email": "operator@example.com",
+    "executable": "/root/.acme.sh/acme.sh"
+  },
+  "images": {
+    "sui": "alireza7/s-ui@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "caddy": "caddy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "network": {
+    "subnet": "172.29.84.0/24",
+    "gateway": "172.29.84.1",
+    "caddy_ip": "172.29.84.2",
+    "sui_ip": "172.29.84.3",
+    "dynamic_range": "172.29.84.128/25"
+  },
+  "ports": {
+    "panel_loopback": 2095,
+    "subscription_internal": 2096,
+    "proxy_tcp": 8443,
+    "http_tcp": 80,
+    "https_tcp": 443
+  },
+  "panel_path": "/app/",
+  "subscription_path": "/sub/",
+  "probe_url": "https://example.com/"
+}

@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# Runs on Bash 3.2+; production executes on Ubuntu. No Python test dependency.
+# Shell snippets are intentionally interpreted by the isolated test harness.
+# shellcheck disable=SC2016
+set -Eeuo pipefail
+umask 077
+REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+export REPO
+fail() { printf 'ASSERT %s\n' "$*" >&2; exit 1; }
+expect_fail() { if "$@" >"$CASE/error" 2>&1; then fail 'expected failure'; fi; }
+harness() {
+    bash -Eeuo pipefail -c '
+        PILOT_HOME=$REPO; export PILOT_HOME
+        source "$REPO/lib/core.sh"
+        load_config "$CASE/config.json"
+        preflight() { :; }
+        eval "$1"
+    ' bash "$1"
+}
+fixture() {
+    mkdir -p "$CASE/deploy" "$CASE/bin"
+    printf '[]\n' >"$CASE/networks"
+    : >"$CASE/calls"
+    jq --arg root "$CASE/deploy" '.host.install_dir=$root' "$REPO/config/deployment.example.yaml" >"$CASE/config.json"
+    local tool
+    for tool in docker systemctl curl openssl cp ip getent dig ss acme.sh; do ln -s "$REPO/tests/helpers/fake-tool" "$CASE/bin/$tool"; done
+    if ! command -v flock >/dev/null; then ln -s "$REPO/tests/helpers/flock.pl" "$CASE/bin/flock"; fi
+    export PATH="$CASE/bin:$PATH"
+}
+managed_fixture() {
+    harness '
+        for d in db cert caddy/conf caddy/data caddy/config acme state backups cert-stage; do mkdir -p "$ROOT/$d"; done
+        printf "%s\n" "$CONFIG" | atomic "$ROOT/deployment.json"
+        render_compose | atomic "$ROOT/compose.yaml"
+        caddy_config | atomic "$ROOT/caddy/conf/Caddyfile"
+        mark publish
+        printf "old database" >"$ROOT/db/s-ui.db"
+    '
+    cp "$TLS/fullchain.pem" "$TLS/key.pem" "$CASE/deploy/cert-stage/"
+    harness cert_deploy
+}
+test_config() {
+    bash "$REPO/proxypilot" --config "$CASE/config.json" validate
+    local expression
+    for expression in '.images.sui="repo:latest"' '.network.caddy_ip="172.29.84.130"' \
+        '.network.subnet="172.29.84.1/24"' '.network.gateway="999.0.0.1"' \
+        '.network.dynamic_range="172.29.85.128/25"' '.ports.panel_loopback=8080' \
+        '.domains.panel="bad.example.com\nmalicious"' '.acme.executable="/tmp/a;bad"' '.host.install_dir += "\n"' \
+        '.host.install_dir="/opt/../tmp"' '.domains.proxy=.domains.panel'; do
+        jq "$expression" "$CASE/config.json" >"$CASE/bad.json"
+        expect_fail bash "$REPO/proxypilot" --config "$CASE/bad.json" validate
+    done
+    expect_fail bash "$REPO/proxypilot" --config "$CASE/config.json" backup --image invalid
+    [[ ! -e $CASE/deploy/.proxypilot.lock ]] || fail 'invalid command created a lock'
+}
+test_prepare() {
+    harness 'lock; prepare; prepare; managed'
+    [[ -x $CASE/deploy/runtime/proxypilot ]] || fail 'runtime missing'
+    bash "$CASE/deploy/runtime/proxypilot" --config "$CASE/deploy/deployment.json" validate
+    [[ -z $(find "$CASE/deploy/runtime" -name '*.py') ]] || fail 'Python deployed'
+    jq -e '.services["s-ui"].ports == ["127.0.0.1:2095:2095/tcp","0.0.0.0:8443:8443/tcp"]' "$CASE/deploy/compose.yaml" >/dev/null
+}
+test_foreign() {
+    printf keep >"$CASE/deploy/foreign"
+    expect_fail harness 'lock; prepare'
+    [[ $(cat "$CASE/deploy/foreign") == keep && ! -e $CASE/deploy/deployment.json ]] || fail 'foreign data overwritten'
+}
+test_dns() {
+    harness dns_check
+    touch "$CASE/dns-aaaa"
+    expect_fail harness dns_check
+}
+test_install_stages() {
+    jq --arg exe "$CASE/bin/acme.sh" '.acme.executable=$exe' "$CASE/config.json" >"$CASE/new"
+    mv "$CASE/new" "$CASE/config.json"
+    harness prepare
+    printf 503 >"$CASE/http-code"
+    harness 'install web "" 0 0'
+    # Systemd unit installation is replaced; ACME argv, staging and the actual
+    # installed Bash callback are exercised without writing host units.
+    harness 'install_timer() { :; }; install cert "" 0 0'
+    printf 200 >"$CASE/http-code"
+    harness 'install panel "" 0 0'
+    rm "$CASE/http-code"
+    jq -n --arg hash "\$2b\$12\$$(printf '%053d' 0)" '{username:"operator",hash:$hash}' >"$CASE/auth"
+    harness 'install publish "$CASE/auth" 1 1'
+    [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'phases incomplete'
+    [[ -e $CASE/deploy/caddy/conf/Caddyfile.previous ]] || fail 'previous Caddy config missing'
+    ! grep -q 'restart s-ui' "$CASE/calls" || fail 'initial issuance restarted S-UI'
+    grep -q 'acme.sh .*--issue' "$CASE/calls" || fail 'ACME issuance not invoked'
+}
+test_phase_guard() {
+    managed_fixture
+    expect_fail harness 'lock; install web "" 0 0'
+    ! grep -q 'up -d' "$CASE/calls" || fail 'published service reset'
+}
+test_lock() {
+    harness 'lock; printf ready >"$CASE/ready"; while [[ ! -e $CASE/release ]]; do sleep 0.05; done' &
+    local holder=$!
+    while [[ ! -e $CASE/ready ]]; do sleep 0.05; done
+    expect_fail harness lock
+    touch "$CASE/release"
+    wait "$holder"
+    if [[ $(uname -s) == Darwin ]]; then
+        # macOS /dev/fd reports a synthetic device number. Test real inherited
+        # locking here; Linux also exercises the production inode/device guard.
+        harness 'lock; bash -Eeuo pipefail -c '\''flock -n 9'\'''
+    else
+        harness 'lock; bash -Eeuo pipefail -c '\''PILOT_HOME=$REPO; source "$REPO/lib/core.sh"; load_config "$CASE/config.json"; lock'\'''
+    fi
+}
+test_network() {
+    printf '[{"Labels":{},"IPAM":{"Config":[{"Subnet":"172.29.84.0/24"}]}}]' >"$CASE/networks"
+    expect_fail harness 'network_check 0'
+    jq '.[0].Labels={"com.docker.compose.project":"proxypilot","com.docker.compose.network":"backend"}' "$CASE/networks" >"$CASE/new"
+    mv "$CASE/new" "$CASE/networks"
+    expect_fail harness 'network_check 1'
+    jq '.[0].IPAM.Config[0] += {Gateway:"172.29.84.1",IPRange:"172.29.84.128/25"}' "$CASE/networks" >"$CASE/new"
+    mv "$CASE/new" "$CASE/networks"
+    harness 'network_existing'
+}
+test_backup_rollback() {
+    managed_fixture
+    bash "$REPO/proxypilot" --config "$CASE/config.json" backup
+    find "$CASE/deploy/backups" -mindepth 1 -maxdepth 1 -exec basename {} \; >"$CASE/backup-id"
+    printf 'migrated database' >"$CASE/deploy/db/s-ui.db"
+    jq '.images.sui |= sub("0000$";"1111")' "$CASE/deploy/deployment.json" >"$CASE/new"
+    mv "$CASE/new" "$CASE/deploy/deployment.json"
+    cp "$CASE/deploy/deployment.json" "$CASE/config.json"
+    harness 'render_compose | atomic "$ROOT/compose.yaml"; lock; rollback "$ROOT/backups/$(cat "$CASE/backup-id")"'
+    [[ $(cat "$CASE/deploy/db/s-ui.db") == 'old database' ]] || fail 'database not restored'
+    [[ ! -e $CASE/deploy/cert/.live ]] || fail 'stale live restored'
+    grep -q -- '--force-recreate' "$CASE/calls" || fail 'containers not recreated'
+}
+test_backup_tamper() {
+    managed_fixture
+    harness 'snapshot_stopped; printf "%s" "$BACKUP_ID" >"$CASE/backup-id"'
+    printf tamper >"$CASE/deploy/backups/$(cat "$CASE/backup-id")/payload/db/s-ui.db"
+    : >"$CASE/calls"
+    expect_fail harness 'lock; rollback "$ROOT/backups/$(cat "$CASE/backup-id")"'
+    ! grep -q 'systemctl stop\|compose .* stop' "$CASE/calls" || fail 'stopped before backup verification'
+}
+test_backup_failure() {
+    managed_fixture
+    touch "$CASE/fail-copy"
+    expect_fail harness 'lock; backup'
+    grep -q 'up -d --no-deps caddy s-ui' "$CASE/calls" || fail 'services not resumed'
+    grep -q 'systemctl start proxypilot-acme-renew.timer' "$CASE/calls" || fail 'timer not resumed'
+}
+test_external_link() {
+    managed_fixture
+    ln -s /etc/passwd "$CASE/deploy/db/leak"
+    expect_fail harness snapshot_stopped
+}
+test_upgrade_failure() {
+    managed_fixture
+    touch "$CASE/fail-config"
+    expect_fail harness 'lock; doctor() { :; }; upgrade sui "alireza7/s-ui@sha256:1111111111111111111111111111111111111111111111111111111111111111"'
+    ! grep -q 'up -d' "$CASE/calls" || fail 'failed upgrade resumed'
+    [[ -n $(find "$CASE/deploy/backups" -name manifest.json) ]] || fail 'backup missing'
+    [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == publish ]] || fail 'state lost'
+}
+test_upgrade_success() {
+    managed_fixture
+    printf '{}' >"$CASE/deploy/cert/.live"
+    harness 'lock; doctor() { :; }; upgrade sui "alireza7/s-ui@sha256:1111111111111111111111111111111111111111111111111111111111111111"'
+    [[ $(jq -r '.status' "$CASE/deploy/state/operation.json") == awaiting-acceptance ]] || fail 'upgrade state wrong'
+    [[ ! -e $CASE/deploy/cert/.live ]] || fail 'upgrade retained old acceptance'
+    grep -q -- '--force-recreate' "$CASE/calls" || fail 'upgrade did not recreate'
+    grep -q 'systemctl start proxypilot-acme-renew.timer' "$CASE/calls" || fail 'upgrade did not resume timer'
+}
+test_certificates() {
+    managed_fixture
+    ! grep -q 'restart' "$CASE/calls" || fail 'first certificate restarted S-UI'
+    local previous
+    previous=$(readlink "$CASE/deploy/cert/current")
+    printf '{}' >"$CASE/deploy/cert/.live"
+    touch "$CASE/fail-restart"
+    expect_fail harness 'lock; cert_deploy'
+    [[ $(readlink "$CASE/deploy/cert/current") == "$previous" && ! -e $CASE/deploy/cert/.live ]] || fail 'failed certificate not restored'
+    [[ $(grep -c 'restart s-ui' "$CASE/calls") == 1 ]] || fail 'repeated restart'
+    cp "$TLS/ca.key" "$CASE/deploy/cert-stage/key.pem"
+    expect_fail harness 'validate_pair "$ROOT/cert-stage"'
+    expect_fail harness 'CONFIG=$(jq '\''.domains.proxy="wrong.example.com"'\'' <<<"$CONFIG"); validate_pair "$ROOT/cert/current"'
+}
+test_doctor_readonly() {
+    managed_fixture
+    harness 'files_manifest "$ROOT"' >"$CASE/before"
+    expect_fail bash "$REPO/proxypilot" --config "$CASE/config.json" doctor
+    jq -e '.readonly == true and any(.checks[]; .status == "UNKNOWN")' "$CASE/error" >/dev/null
+    harness 'files_manifest "$ROOT"' >"$CASE/after"
+    cmp "$CASE/before" "$CASE/after"
+    ! grep -Eq ' (up|stop|restart|pull|enable) ' "$CASE/calls" || fail 'doctor mutated services'
+}
+test_accept() {
+    managed_fixture
+    jq -n '{proxy:"socks5h://127.0.0.1:1080",panel_basic:"operator:placeholder-password",
+        subscription_url:"https://sub.example.com/sub/placeholder"}' >"$CASE/credentials"
+    bash "$REPO/proxypilot" --config "$CASE/config.json" accept --credentials-file "$CASE/credentials"
+    [[ -f $CASE/deploy/cert/.live ]] || fail 'acceptance missing'
+    ! grep -q 'placeholder-password' "$CASE/calls" || fail 'secret in argv'
+    grep -q -- '--noproxy  ' "$CASE/calls" || fail 'proxy bypass not disabled'
+    touch "$CASE/fail-curl"
+    expect_fail harness 'lock; accept "$CASE/credentials"'
+    [[ ! -e $CASE/deploy/cert/.live ]] || fail 'stale live after failed probe'
+    ! grep -q DO_NOT_LEAK "$CASE/error" || fail 'error leaked'
+    chmod 644 "$CASE/credentials"
+    expect_fail harness 'private_file "$CASE/credentials"'
+}
+test_mutated_compose() {
+    managed_fixture
+    printf 'manual edit' >"$CASE/deploy/compose.yaml"
+    expect_fail harness 'lock; backup'
+    [[ $(cat "$CASE/deploy/compose.yaml") == 'manual edit' ]] || fail 'manual edit overwritten'
+}
+if [[ ${1:-} == --case ]]; then
+    CASE=$2; export CASE
+    fixture
+    "$3"
+    exit
+fi
+for tool in jq openssl timeout sha256sum realpath; do command -v "$tool" >/dev/null || fail "missing $tool"; done
+REAL_OPENSSL=$(command -v openssl); REAL_CP=$(command -v cp); export REAL_OPENSSL REAL_CP
+SUITE=$(mktemp -d)
+SUITE=$(cd "$SUITE" && pwd -P)
+trap 'rm -rf -- "$SUITE"' EXIT
+TLS=$SUITE/tls; export TLS
+mkdir "$TLS"
+"$REAL_OPENSSL" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$TLS/ca.key" -out "$TLS/ca.pem" -days 30 \
+    -subj /CN=ProxyPilot-Test-Root -addext basicConstraints=critical,CA:TRUE >/dev/null 2>&1
+"$REAL_OPENSSL" req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$TLS/key.pem" -out "$TLS/leaf.csr" -subj /CN=us.example.com >/dev/null 2>&1
+printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' >"$TLS/extensions"
+"$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
+cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
+export SSL_CERT_FILE=$TLS/ca.pem
+tests=(config prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+count=0; failed=0
+for name in "${tests[@]}"; do
+    mkdir "$SUITE/$name"
+    if bash "$0" --case "$SUITE/$name" "test_$name" >"$SUITE/$name/output" 2>&1; then
+        printf 'PASS %s\n' "$name"
+    else
+        printf 'FAIL %s\n' "$name"
+        cat "$SUITE/$name/output"
+        failed=$((failed+1))
+    fi
+    count=$((count+1))
+done
+printf '%s tests; %s failed\n' "$count" "$failed"
+[[ $failed == 0 ]]

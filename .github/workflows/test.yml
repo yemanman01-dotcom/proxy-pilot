@@ -1,0 +1,33 @@
+name: Bash checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test tools
+        run: sudo apt-get update && sudo apt-get install -y jq openssl shellcheck
+      - name: Static checks
+        run: |
+          shellcheck -x proxypilot bootstrap.sh lib/*.sh scripts/*.sh tests/*.sh tests/helpers/fake-tool tests/helpers/bootstrap-tool
+          bash -n proxypilot bootstrap.sh lib/*.sh scripts/*.sh tests/*.sh tests/helpers/fake-tool tests/helpers/bootstrap-tool
+          git diff --check
+      - name: Runtime and fault injection tests
+        run: bash tests/test_shell.sh
+      - name: Bootstrap and package tests
+        run: bash tests/test_bootstrap.sh
+      - name: Build and verify distributable
+        run: |
+          bash scripts/package.sh
+          cd dist
+          sha256sum -c proxypilot.tar.gz.sha256
