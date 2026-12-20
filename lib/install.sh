@@ -214,14 +214,22 @@ panel_http_check() {
     esac
 }
 sui_admin_post() {
-    local base=$1 endpoint=$2 jar=$3 form=$4 address
+    local base=$1 endpoint=$2 jar=$3 form=$4 address reply result
     address=${base#http://}
-    printf '%s' "$form" |
+    reply=$(printf '%s' "$form" |
         curl -qfsS --noproxy '*' --connect-timeout 5 --max-time 12 --proto '=http' \
             --cookie "$jar" --cookie-jar "$jar" -H "Origin: http://${address%%/*}" \
             -H 'Content-Type: application/x-www-form-urlencoded' \
-            --data-binary @- "${base}api/$endpoint" 2>/dev/null |
-        jq -e '.success == true' >/dev/null 2>&1
+            --data-binary @- "${base}api/$endpoint" 2>/dev/null) || return 2
+    result=$(jq -er '.success | booleans | tostring' <<<"$reply" 2>/dev/null) || return 3
+    [[ $result == true ]]
+}
+sui_login_rejected() {
+    case "$1" in
+        1) return 0;;
+        2) die 'S-UI 登录 API 连接失败或超时；请检查本机面板服务';;
+        *) die 'S-UI 登录 API 响应格式不兼容；未发布公网面板';;
+    esac
 }
 initialize_sui_admin() {
     local base jar initial=$ROOT/.initial-admin-password password='' username=admin data
@@ -232,29 +240,36 @@ initialize_sui_admin() {
         private_file "$initial"
         password=$(cat "$initial")
         [[ $password =~ ^[0-9a-f]{48}$ ]] || die '暂存的 S-UI 初始密码格式无效'
-        if sui_admin_post "$base" login "$jar" "user=admin&pass=$password"; then return 0; fi
+        printf '正在验证已暂存的 S-UI 初始密码…\n'
+        if sui_admin_post "$base" login "$jar" "user=admin&pass=$password"; then return 0; else sui_login_rejected "$?"; fi
     fi
-    if ! sui_admin_post "$base" login "$jar" 'user=admin&pass=admin'; then
-        # A prior installer or the operator may already have initialized the account.
-        [[ -t 0 && ! -e $initial ]] || die 'S-UI 初始登录验证失败；请检查面板状态，保留现场'
-        printf 'S-UI 已有管理员凭据。输入当前用户名，再输入现有 S-UI 密码完成验证。\n' >&3
-        IFS= read -r username || die 'S-UI 管理员输入已中断'
-        password=$(systemd-ask-password --timeout=0 --echo=no '现有 S-UI 管理员密码，输入后按回车：') ||
-            die 'S-UI 密码输入已中断'
+    printf '正在检查 S-UI 初始管理员登录…\n'
+    if sui_admin_post "$base" login "$jar" 'user=admin&pass=admin'; then
+        printf '正在设置随机的 S-UI 初始密码…\n'
+    else
+        sui_login_rejected "$?"
+        # Only an explicit rejection from S-UI warrants asking for existing credentials.
+        [[ -t 0 && ! -e $initial ]] || die 'S-UI 初始登录被拒绝；请检查现有管理员凭据'
+        printf 'S-UI 拒绝了默认凭据。请输入现有 S-UI 管理员用户名（120 秒内）：' >/dev/tty
+        IFS= read -r -t 120 username </dev/tty || die '等待 S-UI 管理员用户名超时或输入已中断'
+        password=$(systemd-ask-password --timeout=120 --echo=no '现有 S-UI 管理员密码，输入后按回车：') ||
+            die '等待 S-UI 密码超时或输入已中断'
         [[ -n $username && -n $password && $password != admin ]] || die '请输入已经修改过的管理员凭据'
         data=$(printf '%s\n%s\n' "$username" "$password" | jq -Rrs 'split("\n") | "user="+(.[0]|@uri)+"&pass="+(.[1]|@uri)')
-        sui_admin_post "$base" login "$jar" "$data" || die 'S-UI 当前管理员登录验证失败'
-        return
+        printf '正在验证现有的 S-UI 管理员登录…\n'
+        if sui_admin_post "$base" login "$jar" "$data"; then return 0; else sui_login_rejected "$?"; fi
+        die 'S-UI 拒绝了该管理员凭据；保留现有部署'
     fi
     if [[ -z $password ]]; then
         password=$(run openssl rand -hex 24)
         printf '%s\n' "$password" | atomic "$initial"
     fi
     sui_admin_post "$base" changePass "$jar" "oldPass=admin&newUsername=admin&newPass=$password" ||
-        die 'S-UI 更改初始密码失败；公网面板仍未发布，请检查所选镜像的接口兼容性'
+        die 'S-UI 更改初始密码失败；请检查面板及镜像版本，保留现场'
     : >"$jar"
-    sui_admin_post "$base" login "$jar" "user=admin&pass=$password" ||
-        die 'S-UI 新密码验证失败；公网面板仍未发布'
+    printf '正在验证新的 S-UI 管理员登录…\n'
+    if sui_admin_post "$base" login "$jar" "user=admin&pass=$password"; then return 0; else sui_login_rejected "$?"; fi
+    die 'S-UI 拒绝了新密码；保留现场，可重跑验证暂存密码'
 }
 web_check() {
     local setup=${1:-0} mode=${2:-} panel
@@ -325,14 +340,21 @@ install() {
                     die '既有流程需要管理员确认和 --auth-file'
                 auth_mode=caddy
             fi
+            printf '正在校验 HTTPS 反向代理配置…\n'
             caddy_config "$auth" | atomic "$ROOT/caddy/conf/Caddyfile.candidate"
-            compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile.candidate --adapter caddyfile >/dev/null
+            RUN_TIMEOUT=30 RUN_CONTEXT='校验 HTTPS 反向代理配置' \
+                compose exec -T --interactive=false caddy caddy validate --config /etc/caddy/Caddyfile.candidate \
+                --adapter caddyfile </dev/null >/dev/null
             if ! cmp -s "$ROOT/caddy/conf/Caddyfile" "$ROOT/caddy/conf/Caddyfile.candidate"; then
                 atomic "$ROOT/caddy/conf/Caddyfile.previous" <"$ROOT/caddy/conf/Caddyfile"
             fi
             invalidate
             atomic "$ROOT/caddy/conf/Caddyfile" <"$ROOT/caddy/conf/Caddyfile.candidate"
-            compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+            printf '正在加载 HTTPS 配置…\n'
+            RUN_TIMEOUT=30 RUN_CONTEXT='加载 HTTPS 反向代理配置' \
+                compose exec -T --interactive=false caddy caddy reload --config /etc/caddy/Caddyfile \
+                --adapter caddyfile </dev/null >/dev/null
+            printf '正在核对 HTTPS 登录页…\n'
             web_check 0 "$auth_mode"
             if [[ $browser_setup == 1 ]]; then
                 jq -n '{source:"verified-s-ui-login",at:(now|floor),default_credentials_changed:true,trusted_proxy_exact:false}'

@@ -9,6 +9,8 @@ case "$tool" in
             case "$1" in
                 ps) printf 'one\ntwo\n';;
                 config) [[ ! -e $CASE/fail-config ]] || exit 1;;
+                exec)
+                    if [[ $* == *'caddy validate'* && -f $CASE/caddy-validate-timeout ]]; then exit 124; fi;;
                 up)
                     if [[ ${!#} == s-ui && -f $CASE/panel-start-error ]]; then
                         cat "$CASE/panel-start-error" >&2
@@ -42,6 +44,8 @@ case "$tool" in
         case "${!#}" in
             http://127.0.0.1:*/api/login)
                 form=$(cat)
+                [[ ! -f $CASE/admin-api-unreachable ]] || exit 28
+                if [[ -f $CASE/admin-api-bad-response ]]; then echo 'invalid'; exit; fi
                 [[ ! -f $CASE/admin-no-login ]] || { echo '{"success":false}'; exit; }
                 if [[ -f $CASE/expected-password ]]; then
                     [[ $form == "user=admin&pass=$(cat "$CASE/expected-password")" ]] &&

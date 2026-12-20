@@ -296,11 +296,25 @@ test_install_stages() {
     harness 'install panel "" 0 0'
     rm "$CASE/panel-redirect"
     expect_fail harness 'install publish "" 0 0'
+    touch "$CASE/admin-api-unreachable"
+    expect_fail harness 'install publish "" 0 0 1'
+    grep -Fq '登录 API 连接失败或超时' "$CASE/error"
+    rm "$CASE/admin-api-unreachable"
+    touch "$CASE/admin-api-bad-response"
+    expect_fail harness 'install publish "" 0 0 1'
+    grep -Fq '登录 API 响应格式不兼容' "$CASE/error"
+    rm "$CASE/admin-api-bad-response"
     touch "$CASE/admin-no-login"
     expect_fail harness 'install publish "" 0 0 1'
     if grep -q 'caddy reload' "$CASE/calls"; then fail 'panel published without administrator verification'; fi
     rm "$CASE/admin-no-login"
+    touch "$CASE/caddy-validate-timeout"
+    expect_fail harness 'install publish "" 0 0 1'
+    grep -Fq '校验 HTTPS 反向代理配置超时' "$CASE/error"
+    [[ $(jq -r '.phase' "$CASE/deploy/state/install.json") == panel ]] || fail 'validation timeout advanced stage'
+    rm "$CASE/caddy-validate-timeout"
     harness 'install publish "" 0 0 1'
+    [[ $(grep -c '/api/changePass' "$CASE/calls") -eq 1 ]] || fail 'retry reset the initial password'
     jq -e '.source=="verified-s-ui-login" and .default_credentials_changed and (.trusted_proxy_exact|not)' "$CASE/deploy/state/panel-confirmation.json" >/dev/null
     jq -e '.panel_auth == "s-ui"' "$CASE/deploy/state/install.json" >/dev/null
     if grep -q basic_auth "$CASE/deploy/caddy/conf/Caddyfile"; then fail 'direct panel requires Caddy credentials'; fi
