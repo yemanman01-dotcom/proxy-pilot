@@ -52,8 +52,8 @@ bootstrap_packages() {
 }
 bootstrap_has_docker() { command -v docker >/dev/null 2>&1; }
 bootstrap_docker() {
-    if bootstrap_has_docker; then bootstrap_existing_docker; return; fi
     local etc=${1:-/etc}
+    if bootstrap_has_docker; then bootstrap_existing_docker; return; fi
     local package status arch candidate source key installed
     # Never remove conflicting packages or silently take over a partial install.
     for package in docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc docker-ce docker-ce-cli containerd.io; do
