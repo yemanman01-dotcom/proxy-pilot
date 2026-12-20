@@ -99,8 +99,30 @@ EOF
         stop '证书阶段未完成。请按上方报错检查域名、授权范围和网络，再重跑安装命令。请勿发送令牌。'
     fi
 )
+save_caddy_auth() (
+    set +x
+    local user=$1 auth=$2 password caddy_hash pending=''
+    trap 'if [[ -n $pending ]]; then unlink "$pending"; fi' EXIT
+    password=$(systemd-ask-password --timeout=0 --echo=no '粘贴独立的 Caddy 密码后按回车（输入不显示）：') ||
+        stop '密码输入已中断，可重跑安装命令继续'
+    [[ -n $password ]] || stop '密码不能为空，可重跑安装命令继续'
+    if (( $(printf '%s' "$password" | wc -c) > 72 )); then
+        stop 'Caddy 密码最多 72 字节，可重跑后输入较短密码'
+    fi
+    printf '正在生成 Caddy 密码哈希…\n'
+    caddy_hash=$(printf '%s\n' "$password" |
+        timeout 30 docker compose --project-name proxypilot --project-directory "$root" \
+            -f "$root/compose.yaml" exec -T caddy caddy hash-password --algorithm bcrypt 2>/dev/null) ||
+        stop '生成 Caddy 密码哈希失败或超时，请检查 Caddy 容器后重跑安装命令'
+    unset password
+    pending=$(mktemp "$base/.auth-XXXXXX")
+    printf '%s' "$caddy_hash" |
+        jq -Rse --arg user "$user" 'select(test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")) | {username:$user,hash:.}' >"$pending" ||
+        stop 'Caddy 返回的哈希格式不符合配置要求，未保存凭据'
+    ln "$pending" "$auth"
+)
 panel_setup() {
-    local loop auth user pending
+    local loop auth user
     loop=$(field '.ports.panel_loopback')
     cat <<EOF
 请在自己的电脑另开 SSH 终端，将 USER 换成登录用户名：
@@ -116,13 +138,9 @@ EOF
     if [[ ! -e $auth ]]; then
         user=$(ask '独立的 Caddy 管理入口用户名：')
         [[ $user =~ ^[A-Za-z0-9_-]{1,64}$ ]] || stop '用户名格式无效'
-        pending=$(mktemp "$base/.auth-XXXXXX")
-        systemd-ask-password '独立的 Caddy 密码：' |
-            docker compose --project-name proxypilot --project-directory "$root" -f "$root/compose.yaml" exec -T caddy caddy hash-password |
-            jq -Re --arg user "$user" 'select(test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")) | {username:$user,hash:.}' >"$pending"
-        ln "$pending" "$auth"
-        unlink "$pending"
+        save_caddy_auth "$user" "$auth"
     fi
+    printf '正在验证并发布 Caddy 管理入口…\n'
     stage publish --auth-file "$auth" --panel-initialized --trusted-proxy-confirmed
 }
 single_port_plan() {

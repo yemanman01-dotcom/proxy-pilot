@@ -112,7 +112,7 @@ ssh -L 2095:127.0.0.1:2095 operator@HOST
 回到 VPS，用 Caddy 交互式命令创建独立凭据哈希，再将 `{"username":"operator","hash":"REPLACE_WITH_GENERATED_BCRYPT_HASH"}` 写入以下文件，并替换用户名和哈希：
 
 ```bash
-sudo docker compose --project-name proxypilot --project-directory /opt/s-ui -f /opt/s-ui/compose.yaml exec caddy caddy hash-password
+sudo docker compose --project-name proxypilot --project-directory /opt/s-ui -f /opt/s-ui/compose.yaml exec caddy caddy hash-password --algorithm bcrypt
 sudo install -d -m 700 /opt/proxypilot/private
 sudo nano /opt/proxypilot/private/caddy-auth.json
 sudo chmod 600 /opt/proxypilot/private/caddy-auth.json

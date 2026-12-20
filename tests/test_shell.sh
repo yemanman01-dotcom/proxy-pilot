@@ -123,6 +123,39 @@ test_token_guide() {
     certificate_setup
     [[ $(wc -l <"$CASE/prompts") -eq 2 && $(wc -l <"$CASE/stages") -eq 3 ]] || fail 'unexpected credential prompt'
 }
+test_caddy_auth() {
+    # shellcheck source=install.sh
+    source "$REPO/install.sh"
+    local root=$CASE/deploy base=$CASE auth=$CASE/caddy-auth.json
+    systemd-ask-password() {
+        [[ $1 == --timeout=0 && $2 == --echo=no ]] || return 1
+        if [[ ! -e $CASE/empty ]]; then printf '%s\n' 'synthetic-test-input'; fi
+    }
+    timeout() {
+        [[ $1 == 30 && "${*: -2}" == '--algorithm bcrypt' ]] || return 2
+        local supplied
+        IFS= read -r supplied || return 3
+        [[ $supplied == synthetic-test-input ]] || return 4
+        if [[ -f $CASE/reject ]]; then return 124; fi
+        if [[ -f $CASE/invalid ]]; then echo 'unexpected-format'; return; fi
+        printf '$2a$12$%053d\n' 0
+    }
+    touch "$CASE/empty"
+    expect_fail save_caddy_auth operator "$auth"
+    grep -Fq '密码不能为空' "$CASE/error"
+    rm "$CASE/empty"
+    touch "$CASE/reject"
+    expect_fail save_caddy_auth operator "$auth"
+    grep -Fq '失败或超时' "$CASE/error"
+    rm "$CASE/reject"
+    touch "$CASE/invalid"
+    expect_fail save_caddy_auth operator "$auth"
+    [[ ! -e $auth && -z $(find "$base" -maxdepth 1 -name '.auth-*' -print -quit) ]] || fail 'partial auth left behind'
+    rm "$CASE/invalid"
+    save_caddy_auth operator "$auth" >"$CASE/output" 2>&1
+    jq -e '.username=="operator" and (.hash | startswith("$2a$"))' "$auth" >/dev/null
+    if grep -q 'synthetic-test-input' "$auth" "$CASE/output"; then fail 'plaintext escaped input scope'; fi
+}
 test_wizard() {
     # shellcheck source=install.sh
     source "$REPO/install.sh"
@@ -381,7 +414,7 @@ printf 'subjectAltName=DNS:us.example.com\nextendedKeyUsage=serverAuth\nbasicCon
 "$REAL_OPENSSL" x509 -req -in "$TLS/leaf.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial -out "$TLS/leaf.pem" -days 20 -extfile "$TLS/extensions" >/dev/null 2>&1
 cat "$TLS/leaf.pem" "$TLS/ca.pem" >"$TLS/fullchain.pem"
 export SSL_CERT_FILE=$TLS/ca.pem
-tests=(config bindings retry token_guide wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
+tests=(config bindings retry token_guide caddy_auth wizard panel_redirect prepare foreign dns install_stages phase_guard lock network backup_rollback backup_tamper backup_failure external_link upgrade_failure upgrade_success certificates doctor_readonly accept mutated_compose)
 count=0; failed=0
 for name in "${tests[@]}"; do
     mkdir "$SUITE/$name"
