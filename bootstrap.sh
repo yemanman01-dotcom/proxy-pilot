@@ -53,6 +53,8 @@ bootstrap_packages() {
 bootstrap_has_docker() { command -v docker >/dev/null 2>&1; }
 bootstrap_docker() {
     local etc=${1:-/etc}
+    local docker_sources_dir=$etc/apt/sources.list.d
+    local keyrings_dir=$etc/apt/keyrings
     if bootstrap_has_docker; then bootstrap_existing_docker; return; fi
     local package status arch candidate source key installed
     # Never remove conflicting packages or silently take over a partial install.
@@ -60,8 +62,8 @@ bootstrap_docker() {
         status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
         [[ $status != 'install ok installed' ]] || bootstrap_fail '发现既有或部分容器运行时；保持原样，先排查安装状态'
     done
-    source=$etc/apt/sources.list.d/proxypilot-docker.sources
-    key=$etc/apt/keyrings/proxypilot-docker.asc
+    source=$docker_sources_dir/proxypilot-docker.sources
+    key=$keyrings_dir/proxypilot-docker.asc
     arch=$(dpkg --print-architecture)
     case "$arch" in amd64|arm64) ;; *) bootstrap_fail '首次自动引导仅支持 amd64/arm64';; esac
     cat >"$BOOT_WORK/docker.sources" <<EOF
@@ -78,9 +80,9 @@ EOF
     fi
     # Do not introduce a duplicate source alongside another administrator's one.
     local other
-    for other in "$etc/apt/sources.list" "$etc/apt/sources.list.d/"*.list "$etc/apt/sources.list.d/"*.sources; do
+    for other in "$etc/apt/sources.list" "$docker_sources_dir/"*.list "$docker_sources_dir/"*.sources; do
         [[ ! -f $other || $other == "$source" ]] && continue
-        if [[ $other == "$etc/apt/sources.list.d/docker.sources" ]] && cmp -s "$other" "$BOOT_WORK/docker.sources"; then continue; fi
+        if [[ $other == "$docker_sources_dir/docker.sources" ]] && cmp -s "$other" "$BOOT_WORK/docker.sources"; then continue; fi
         if grep -q 'download.docker.com/linux/ubuntu' "$other"; then bootstrap_fail '已有其他 Docker 软件源；不自动改动'; fi
     done
     if [[ -e $key ]]; then
@@ -94,7 +96,7 @@ EOF
         [[ ! -L $key && -f $key ]] || bootstrap_fail 'Docker 软件源 keyring 不是普通文件；不覆盖'
         if ! cmp -s "$key" "$BOOT_WORK/docker.asc"; then bootstrap_fail '已有不同的 Docker 软件源密钥；不覆盖'; fi
     fi
-    bootstrap_run install -d -m 0755 "$etc/apt/keyrings"
+    bootstrap_run install -d -m 0755 "$keyrings_dir"
     bootstrap_run install -m 0644 "$BOOT_WORK/docker.asc" "$key"
     bootstrap_run install -m 0644 "$BOOT_WORK/docker.sources" "$source"
     bootstrap_run apt-get update
@@ -137,7 +139,9 @@ bootstrap_verify_acme() {
     bootstrap_run bash -c 'cd "$1" && sha256sum -c .proxypilot-source.sha256' bash "$target"
 }
 bootstrap_acme() {
-    local version=3.1.8 target=$PREFIX/tools/acme.sh/3.1.8 archive=$BOOT_WORK/acme.tar.gz expected=acme.sh-3.1.8 hash
+    local version=3.1.8 expected=acme.sh-3.1.8 hash
+    local target=$PREFIX/tools/acme.sh/$version
+    local archive=$BOOT_WORK/acme.tar.gz
     ACME_EXECUTABLE=$target/acme.sh
     if [[ -e $target || -L $target ]]; then
         bootstrap_verify_acme "$target"
